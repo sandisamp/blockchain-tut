@@ -97,3 +97,14 @@ Server -> client:
 ## Known limits of v1
 The node operator deals, so the operator *could* see cards. Commitments are on-chain before betting, so it cannot
 change them afterwards. Trustless dealing (PLAN.md section 4) replaces the DealStart/DealBoard/DealShowdown path.
+
+## Additions implemented by the node
+- `GET /api/genesis`, `GET /api/rawblocks?from=H` (up to 200 consecutive raw blocks, for followers).
+- Hand `voided` (dealer failed: everyone refunded, `payouts` empty), hand players `address`, Account `isBot`,
+  BlockInfo `clockMs`, Status `treasury, genesisHash, tipHash, stateRoot, syncError`.
+- `creator` is `""` for genesis tables. An unused address returns an empty account; an unknown name returns 404.
+- `lastAction.amount` is the total street bet (0 for fold/check) and clears on a new street, except folds.
+- `deadlineMs` is the dealer's 30 s limit while `toAct` is -1.
+- Transactions in a block run before timeouts, so an included action beats its own deadline.
+- After a timeout a player gets 5 s turns until they act. Busted players are removed after 3 minutes, sit-outs after 5.
+  Empty user-made tables are deleted after 10 minutes. At most 3 open tables per account.
