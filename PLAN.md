@@ -1,10 +1,11 @@
 # p2poker: plan
 
 Peer-to-peer No-Limit Hold'em on our own blockchain. All stakes are in the chain's
-native coin (working name **CHIP**), which we mint. There is no dealer, no house server
+native coin, **p2pCHIP**, which we mint. There is no dealer, no house server
 and no custodian.
 
-Status: design only, no code yet. Numbers marked *(param)* are starting values to tune.
+Status: the first playable (phase 3 below, plus the browser client) is being built; its exact wire
+format is in [docs/PROTOCOL.md](docs/PROTOCOL.md). Numbers marked *(param)* are starting values to tune.
 
 ---
 
@@ -12,7 +13,7 @@ Status: design only, no code yet. Numbers marked *(param)* are starting values t
 
 **The chain is the bank and the judge. The table is played directly between the players.**
 
-1. Players lock CHIP into a table on-chain.
+1. Players lock p2pCHIP into a table on-chain.
 2. They shuffle, deal and bet directly with each other. Every message is signed, so a move
    takes one network round trip and no block and no fee.
 3. When everyone cooperates, the chain sees only the buy-ins and the final payout.
@@ -283,8 +284,8 @@ I checked the current code and these must not carry over:
 
 ## 8. The coin
 
-- **Unit:** 1 CHIP = 1,000,000 base units in a `uint64`. No floating point anywhere.
-- **Genesis:** 100M CHIP *(param)* to a published allocation: faucet, validators, treasury.
+- **Unit:** 1 p2pCHIP = 1,000,000 base units in a `uint64`. No floating point anywhere.
+- **Genesis:** 100M p2pCHIP *(param)* to a published allocation: faucet, validators, treasury.
 - **Minting:** only block rewards, about 3% a year to stakers *(param)*. One function mints,
   and it is reachable only from block production.
 - **Rake:** 0 by default. If enabled, it is a fixed table setting and goes to stakers.
@@ -317,7 +318,7 @@ If 5% of supply is seated, 5% less circulates. The 24 h rule means none is locke
 Disputes add load in proportion to failures. Closed tables are reduced to a result hash, so
 permanent state does not grow with hands played.
 
-**Governance: the real side effect.** CHIP is both the poker chip and the stake that secures
+**Governance: the real side effect.** p2pCHIP is both the poker chip and the stake that secures
 the chain, so **a big winner can buy consensus power**.
 
 - Coins at a table never count as stake, so voting power cannot swing mid-hand.
@@ -344,13 +345,13 @@ Each phase is usable and testable before the next one starts.
 | 0 | `types`, `crypto`, canonical encoding | Changing any byte of a signed object fails verification; encoding fuzz tests pass |
 | 1 | `engine`: full hold'em rules, side pots, hand ranking | Random play conserves chips over 1M hands; side-pot and heads-up cases covered |
 | 2 | `chain`: accounts, minting, blocks, single validator | Restart reproduces the same state root; supply invariant holds |
-| 3 | `poker` module with tables and *plaintext* cards, every move on-chain | Bots play a full session and are paid correctly. **First playable version** |
+| 3 | `poker` module with tables, every move on-chain. The node operator deals, bound by on-chain card commitments | Bots play a full session and are paid correctly. **First playable version**, with the browser client |
 | 4 | `cards`: shuffle, deal, reveal, escrow proofs | Tampered shuffles, shares and escrows are all rejected; shuffle time benchmarked |
 | 5 | `table`: off-chain play, write-ahead log, resync | A move is final in one round trip; `kill -9` at any point recovers without conflict |
 | 6 | `dispute`: challenge, replay, ruling, slashing | **At every message of a hand, silencing any player still yields the correct payout** |
 | 7 | `consensus`: BFT validators, committee key generation, share release | 4 validators survive 1 failure; phase 6 tests pass on the real committee |
-| 8 | Networking hardening, relays, watchtower, terminal client | Six machines play over the internet with random disconnects |
-| 9 | Public testnet, browser client (engine compiled to WASM) | External security review complete |
+| 8 | Networking hardening, relays, watchtower | Six machines play over the internet with random disconnects |
+| 9 | Public testnet, card cryptography in the browser client (WASM) | External security review complete |
 
 Phase 3 comes early on purpose: it proves the money logic before any cryptography, and its
 on-chain move path becomes the dispute path in phase 6. Until phase 7 a **local stand-in**
@@ -387,10 +388,11 @@ I will go with the default unless you say otherwise.
 |---|---|
 | Real value or play money? | **Play-money testnet.** Real value brings gambling and money-transmission law in most places, and needs legal advice and an audit first |
 | Game and seats | No-Limit Hold'em cash game, 2-6 seats. Tournaments later |
-| Coin name and genesis supply | CHIP, 100M |
+| Coin | **Decided:** p2pCHIP, own chain, no exchange listing while we test. Genesis supply 100M |
 | Rake | 0 |
 | Own consensus or CometBFT? | Own for learning and testnet, CometBFT before real value |
-| First client | Terminal, then browser |
+| Client | **Decided:** browser, photorealistic 3D |
+| Accounts | **Decided:** the player's on-chain address is their identity; the key lives in the browser |
 
 ### Main risks
 
