@@ -75,7 +75,7 @@ func secretFile(path string, create bool) (s [32]byte, err error) {
 // an empty data directory, fetching the genesis from its peer.
 func New(cfg Config) (*Node, error) {
 	if cfg.ChainID == "" {
-		cfg.ChainID = "p2pchip-1"
+		cfg.ChainID = "p2pchip-2"
 	}
 	if cfg.TxRate <= 0 {
 		cfg.TxRate = 10

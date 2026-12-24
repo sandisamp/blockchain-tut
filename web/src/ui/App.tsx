@@ -6,11 +6,12 @@ import { Dialogs } from './Dialogs';
 import { Dock } from './Dock';
 import { Drawers, useFairness } from './Drawers';
 import { big, chips, clean, who } from './format';
-import { exitTable, restoreSession, sitOut, startNetwork } from './game';
+import { captureInvite, exitTable, restoreSession, standUp, startNetwork } from './game';
+import { roomPassword } from '../wallet/room';
 import { Gate } from './Gate';
 import { I, Mark, Wordmark } from './icons';
 import { Lobby } from './Lobby';
-import { loadScene } from './sceneHost';
+import { loadScene, switchView } from './sceneHost';
 import { changeSettings, dismiss, inLiveHand, myHole, set, useMySeat, useStore, type Drawer } from './store';
 import { Banner, TableHud } from './TableHud';
 
@@ -23,7 +24,7 @@ export function App() {
   useEffect(() => {
     if (started) return;
     started = true;
-    audio.arm(); restoreSession(); startNetwork(); void loadScene(host.current!);
+    audio.arm(); captureInvite(); addEventListener('hashchange', captureInvite); restoreSession(); startNetwork(); void loadScene(host.current!);
   }, []);
   useEffect(() => audio.configure(settings), [settings]);
   const inside = session === 'open';
@@ -35,6 +36,7 @@ export function App() {
           {tableId === null && <div className="scrim" aria-hidden="true" />}
           {inside && tableId !== null && <><TableHud /><Banner /></>}
           {inside && <TopBar />}
+          {!inside && <div className="corner"><ViewSwitch /></div>}
           {!inside ? <Gate /> : tableId === null ? <Lobby /> : <><Dock /><TableStatus /></>}
           {inside && <Drawers />}
           <Dialogs />
@@ -57,8 +59,20 @@ function Loading() {
   return (
     <div className={`loading ${leave ? 'out' : ''}`} role="status" aria-label={ready ? undefined : 'Loading the table'}>
       <Mark progress={progress} size={132} /><Wordmark />
-      {notice && <div className="load-notice"><p>{notice}</p><Btn tone="brass" onClick={() => set({ sceneNotice: null })}>Play on the flat table</Btn></div>}
+      {!ready && <Btn tone="quiet" className="flat-now" onClick={() => void switchView('2d')}>Use the 2D table</Btn>}
+      {notice && <div className="load-notice"><p>{notice}</p><Btn tone="brass" onClick={() => set({ sceneNotice: null })}>Play on the 2D table</Btn></div>}
     </div>
+  );
+}
+
+/** Always on screen: 3D needs a graphics card, and not every machine has one. */
+function ViewSwitch() {
+  const mode = useStore((s) => s.sceneMode), loading = useStore((s) => s.sceneLoading);
+  const to = (loading ?? mode) === '2d' ? '3d' : '2d';
+  return (
+    <button type="button" className="view-switch" onClick={() => void switchView(to)} title={to === '2d' ? 'Switch to the 2D table: runs on any machine' : 'Switch to the 3D table: needs a graphics card'}>
+      {loading ? <><span className="spin" aria-hidden="true" />Loading {loading === '3d' ? '3D' : '2D'}</> : <>{to === '2d' ? '2D table' : '3D table'}</>}
+    </button>
   );
 }
 
@@ -77,15 +91,17 @@ function TopBar() {
         {s.tableId === null ? <Wordmark /> : (
           <>
             {me ? <IconBtn label="Leave table" onClick={() => set({ dialog: { kind: 'leave' } })}><I.leave /></IconBtn> : <IconBtn label="Back to the lobby" onClick={exitTable}><I.back /></IconBtn>}
-            <div className="table-title"><b>{t ? clean(t.name, 32) || `Table ${t.id}` : 'Opening table'}</b>{t && <span className="num">{chips(t.smallBlind)} / {chips(t.bigBlind)}{t.hand ? <i>Hand {t.hand.handNo.toLocaleString('en')}</i> : null}</span>}</div>
+            <div className="table-title"><b>{t?.room && <span className="lock"><I.lock /><span className="sr">Private room. </span></span>}{t ? clean(t.name, 32) || `Table ${t.id}` : 'Opening table'}</b>{t && <span className="num">{chips(t.smallBlind)} / {chips(t.bigBlind)}{t.hand ? <i>Hand {t.hand.handNo.toLocaleString('en')}</i> : null}</span>}</div>
             {me && !me.leaving && <div className="seat-tools">
-              {!me.sittingOut && <button type="button" onClick={() => void sitOut(true)}>Sit out</button>}
+              {!me.sittingOut && <button type="button" title="Give up your seat and keep watching" onClick={() => void standUp()}>Stand up</button>}
               <button type="button" disabled={busyHand || big(me.stack) >= big(t?.maxBuyIn)} onClick={() => set({ dialog: { kind: 'topup' } })}>Add chips</button>
             </div>}
+            {t?.room && roomPassword(t.room) && <div className="seat-tools"><button type="button" onClick={() => set({ dialog: { kind: 'invite' } })}>Invite</button></div>}
           </>
         )}
       </div>
       <nav className="top-right" aria-label="Panels">
+        <ViewSwitch />
         {s.tableId !== null && <>
           <IconBtn label={state === 'verified' ? 'Fair dealing: cards verified' : 'Fair dealing'} className={`fair ${state}`} {...pressed('fairness')}>{state === 'verified' ? <I.shieldOk /> : <I.shield />}</IconBtn>
           <IconBtn label="Hand history" {...pressed('history')}><I.history /></IconBtn>

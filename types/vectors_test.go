@@ -28,13 +28,14 @@ type txVec struct {
 	TxHash   string         `json:"txHash"`
 }
 type vectors struct {
-	Comment string           `json:"comment"`
-	ChainID string           `json:"chainId"`
-	Keys    []map[string]any `json:"keys"`
-	BadAddr []string         `json:"invalidAddresses"`
-	Txs     []txVec          `json:"txs"`
-	Auth    map[string]any   `json:"auth"`
-	Cards   []map[string]any `json:"cardCommitments"`
+	Comment  string           `json:"comment"`
+	ChainID  string           `json:"chainId"`
+	Keys     []map[string]any `json:"keys"`
+	BadAddr  []string         `json:"invalidAddresses"`
+	Txs      []txVec          `json:"txs"`
+	Auth     map[string]any   `json:"auth"`
+	RoomView map[string]any   `json:"roomView"`
+	Cards    []map[string]any `json:"cardCommitments"`
 }
 
 func seedN(n byte) (s [32]byte) {
@@ -74,9 +75,15 @@ func buildVectors() vectors {
 	add("SetName", 0, 1, m{"name": "River_Rat7"}, &SetName{"River_Rat7"})
 	add("Faucet", 1, 0, m{}, &Faucet{})
 	add("CreateTable", 1, 7, m{"name": "Café Noir ♠", "smallBlind": "10000000", "bigBlind": "20000000", "maxSeats": 6, "minBuyIn": "800000000", "maxBuyIn": "4000000000", "turnMs": 25000},
-		&CreateTable{"Café Noir ♠", 10e6, 20e6, 6, 800e6, 4000e6, 25000})
-	add("JoinTable", 1, 8, m{"table": 1, "seat": 3, "buyIn": "2000000000"}, &JoinTable{1, 3, 2000e6})
-	add("JoinTable", 1, 9, m{"table": 2, "seat": 255, "buyIn": "20000000000"}, &JoinTable{2, 255, 20000e6})
+		&CreateTable{"Café Noir ♠", 10e6, 20e6, 6, 800e6, 4000e6, 25000, nil})
+	roomKey, roomSalt := crypto.KeyFromSeed(seedN(60)), [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	roomSeed := roomKey.Seed()
+	add("CreateTable", 1, 11, m{"name": "Back Room", "smallBlind": "10000000", "bigBlind": "20000000", "maxSeats": 6, "minBuyIn": "800000000", "maxBuyIn": "4000000000", "turnMs": 25000, "roomKey": roomKey.Pub.String(), "roomSalt": hx(roomSalt[:])},
+		&CreateTable{"Back Room", 10e6, 20e6, 6, 800e6, 4000e6, 25000, &Room{roomKey.Pub, roomSalt}})
+	add("JoinTable", 1, 8, m{"table": 1, "seat": 3, "buyIn": "2000000000"}, &JoinTable{1, 3, 2000e6, nil})
+	add("JoinTable", 1, 9, m{"table": 2, "seat": 255, "buyIn": "20000000000"}, &JoinTable{2, 255, 20000e6, nil})
+	proof := roomKey.Sign(crypto.RoomJoinHash(v.ChainID, 4, keys[1].Addr))
+	add("JoinTable", 1, 12, m{"table": 4, "seat": 255, "buyIn": "2000000000", "roomSeed": hx(roomSeed[:])}, &JoinTable{4, 255, 2000e6, &proof})
 	add("LeaveTable", 1, 10, m{"table": 1}, &LeaveTable{1})
 	for i, n := range []string{"fold", "check", "call"} {
 		add("Action", 2, uint64(20+i), m{"table": 1, "hand": 42, "seq": 3 + i, "kind": i, "amount": "0", "kindName": n}, &Action{1, 42, uint32(3 + i), uint8(i), 0})
@@ -90,6 +97,8 @@ func buildVectors() vectors {
 	s := keys[0].Seed()
 	sig := keys[0].Sign(ah)
 	v.Auth = m{"seed": hx(s[:]), "pubkey": keys[0].Pub.String(), "challenge": hx(ch[:]), "signHash": ah.String(), "sig": hx(sig[:])}
+	view := roomKey.Sign(crypto.RoomViewHash(v.ChainID, 4, ch))
+	v.RoomView = m{"roomSeed": hx(roomSeed[:]), "table": 4, "challenge": hx(ch[:]), "sig": hx(view[:])}
 	for _, c := range []struct {
 		t, h uint64
 		i, c uint8

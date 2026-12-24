@@ -175,7 +175,12 @@ func run(o *overlay, tx *types.Tx) error {
 	case *types.CreateTable:
 		return createTable(o, from, p)
 	case *types.JoinTable:
-		return table(p.Table, func(t *poker.Table) error { return t.Join(o, from, p.Seat, p.BuyIn, clock) })
+		return table(p.Table, func(t *poker.Table) error {
+			if t.Room != nil && (p.Proof == nil || !crypto.Verify(t.Room.Key, crypto.RoomJoinHash(tx.ChainID, t.ID, from), *p.Proof)) {
+				return errors.New("wrong room password")
+			}
+			return t.Join(o, from, p.Seat, p.BuyIn, clock)
+		})
 	case *types.LeaveTable:
 		return table(p.Table, func(t *poker.Table) error { return t.Leave(o, from, clock) })
 	case *types.Action:

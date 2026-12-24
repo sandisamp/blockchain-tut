@@ -63,7 +63,7 @@ const name = `Tess_${Math.random().toString(36).slice(2, 7)}`;
 const password = 'correct horse battery';
 
 async function run() {
-  await page.goto(`${url}/${args.scene === '3d' ? '' : '?scene=2d'}`);
+  await page.goto(`${url}/?scene=${args.scene === '3d' ? '3d' : '2d'}`);
   await page.getByLabel('Player name').waitFor({ timeout: 60_000 });
   await page.waitForTimeout(1000);
   await shot('01-welcome');
@@ -81,6 +81,23 @@ async function run() {
   const stored = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
   check(!/p2pchip\.tab/.test(stored) && /"ct/.test(stored.replaceAll('\\', '')), 'only an encrypted key is stored');
 
+  await page.locator('.trow', { hasText: 'Velvet' }).locator('.watch').click();
+  await page.locator('.table-title', { hasText: 'Velvet' }).waitFor();
+  await page.waitForTimeout(1500); await shot('02b-watching');
+  check(await page.locator('.me-stack').count() === 0 && await page.locator('.view-switch').isVisible(), 'watching a table without a seat');
+  if (args.toggle !== 'off') {
+    await page.locator('.view-switch').click(); // 3D and back while a game is running; back again before 3D has loaded
+    await page.locator('.view-switch', { hasText: 'Loading 3D' }).waitFor({ timeout: 5000 });
+    await page.locator('.view-switch').click();
+    await page.locator('.view-switch', { hasText: '3D table' }).waitFor({ timeout: 10_000 });
+    check(await page.locator('.stage canvas').count() === 1, 'changing back to 2D while 3D is loading');
+    await page.locator('.view-switch').click();
+    await page.locator('.view-switch', { hasText: '2D table' }).waitFor({ timeout: 90_000 }); await page.waitForTimeout(1500); await shot('02c-3d');
+    await page.locator('.view-switch').click();
+    await page.locator('.view-switch', { hasText: '3D table' }).waitFor({ timeout: 20_000 }); await page.waitForTimeout(800); await shot('02d-2d-again');
+    check(await page.locator('.stage canvas').count() === 1, 'switched to 3D and back to 2D in the middle of a game');
+  }
+  await btn('Back to the lobby').click();
   await page.locator('.trow', { hasText: 'Velvet' }).getByRole('button', { name: 'Join' }).click();
   await page.getByRole('dialog').waitFor();
   await page.locator('.seat-map button:not(.taken)').first().click();
@@ -144,6 +161,13 @@ async function run() {
   await btn('Close').click();
   check(await page.locator('.me-stack').count() === 1, 'reconnected and blocks keep arriving');
 
+  await btn('Stand up').click();
+  await page.locator('.toast', { hasText: 'You gave up your seat' }).waitFor({ timeout: 90_000 });
+  check(await page.locator('.me-stack').count() === 0 && await page.locator('.table-title').count() === 1, 'standing up frees the seat and keeps me watching');
+  await shot('11a-stood-up');
+  await page.locator('.dock .btn', { hasText: /seat|sit|join/i }).first().click();
+  await btn('Sit down').click(); await page.locator('.me-stack').waitFor({ timeout: 15_000 });
+
   await btn('Leave table').click(); await page.waitForTimeout(350); await shot('11b-leave');
   await page.getByRole('dialog').getByRole('button', { name: 'Leave table' }).click();
   await page.getByRole('heading', { name: 'Tables' }).waitFor({ timeout: 90_000 });
@@ -203,6 +227,46 @@ async function run() {
   check(true, 'opened a new table');
   await btn('Back to the lobby').click();
   await page.getByRole('heading', { name: 'Tables' }).waitFor();
+
+  await btn('Open a table').click(); await page.getByLabel('Table name').fill('Back Room');
+  await dlg.locator('.toggle', { hasText: 'Private room' }).click();
+  await dlg.getByLabel('Room password').fill('short'); await dlg.getByText('At least 8').waitFor();
+  check(await btn('Open room', dlg).isDisabled(), 'short room passwords are refused');
+  await dlg.getByLabel('Room password').fill('friday & friends'); await page.waitForTimeout(300); await shot('19-create-private');
+  await btn('Open room', dlg).click();
+  await page.getByRole('heading', { name: 'Invite players' }).waitFor({ timeout: 20_000 }); await page.waitForTimeout(400); await shot('20-invite');
+  const link = await dlg.locator('.share code').first().textContent();
+  await btn('Done', dlg).click();
+  await page.locator('.sit').first().click(); await btn('Sit down').click();
+  await page.locator('.me-stack').waitFor({ timeout: 15_000 });
+  check(true, 'opened a private room and sat down');
+
+  // A guest in another browser: first without the password, then with the link.
+  const guestCtx = await browser.newContext({ viewport: page.viewportSize() }); const guest = await guestCtx.newPage();
+  guest.on('pageerror', (e) => problems.push(`guest page error: ${e.message}`));
+  const posted = []; guest.on('request', (r) => posted.push(r.url() + (r.postData() ?? '')));
+  guest.on('websocket', (ws) => ws.on('framesent', (f) => posted.push(String(f.payload))));
+  await guest.goto(`${url}/?scene=2d`);
+  await guest.getByLabel('Player name').fill(`Gus_${Math.random().toString(36).slice(2, 7)}`); await guest.getByLabel('Password', { exact: true }).fill(password);
+  await btn('Create account', guest).click();
+  await guest.waitForFunction(() => /10,000/.test(document.querySelector('.acct b')?.textContent ?? ''), null, { timeout: 20_000 });
+  const gdlg = guest.getByRole('dialog');
+  await guest.locator('.trow', { hasText: 'Back Room' }).locator('.watch').click();
+  await gdlg.getByLabel('Room password').fill('friday and friends'); await btn('Enter', gdlg).click();
+  await gdlg.getByText('not right').waitFor({ timeout: 10_000 });
+  if (out) await guest.screenshot({ path: join(out, '21-wrong-password.png') });
+  check(await guest.locator('.table-title').count() === 0, 'a wrong room password is refused');
+  await btn('Close', gdlg).click();
+  await guest.evaluate((h) => { location.hash = h; }, new URL(link).hash);
+  await guest.locator('.table-title', { hasText: 'Back Room' }).waitFor({ timeout: 15_000 });
+  check(!guest.url().includes('key='), 'the invitation link opens the room and leaves the address bar');
+  await guest.locator('.sit').first().click(); await btn('Sit down', guest).click();
+  await guest.locator('.me-stack').waitFor({ timeout: 15_000 });
+  await Promise.all([page, guest].map((p) => p.locator('.me-hand:not(.dimmer), .dock.turn').first().waitFor({ timeout: 30_000 })));
+  await shot('22-private-game');
+  check(!posted.some((x) => /friday/i.test(decodeURIComponent(x.replaceAll('%', '%25'))) || x.includes('friday')), 'two people play in the private room; the password was never sent');
+  await btn('Stand up', guest).click();
+  await guestCtx.close();
   if (problems.length) throw new Error(problems.join('\n'));
 }
 

@@ -1,11 +1,11 @@
 import type { Account, Table } from '../types';
-import { signAuth } from '../wallet/codec';
+import { signAuth, signRoomView } from '../wallet/codec';
 
 export interface BlockMsg { t: 'block'; height: number; hash: string; txCount: number; timestampMs: number; clockMs: number }
 export interface HoleMsg { t: 'hole'; table: number; handNo: number; seat: number; cards: [number, number]; salts: [string, string]; indexes: [number, number] }
 export type ServerMsg =
   | { t: 'hello'; chainId: string; challenge: string } | BlockMsg | { t: 'table'; table: Table } | { t: 'account'; account: Account }
-  | HoleMsg | { t: 'authed'; address: string } | { t: 'error'; error: string };
+  | HoleMsg | { t: 'locked'; table: number } | { t: 'authed'; address: string } | { t: 'error'; error: string };
 
 export type ConnState = 'connecting' | 'open' | 'lost';
 export interface SocketHandlers { message(m: ServerMsg): void; state(s: ConnState): void }
@@ -20,6 +20,7 @@ export class NodeSocket {
   private seed: Uint8Array | null = null;
   private address: string | null = null;
   private table: number | null = null;
+  private room: Uint8Array | null = null;
   private hello: { chainId: string; challenge: string } | null = null;
   private authSent = false;
   private attempts = 0;
@@ -52,10 +53,15 @@ export class NodeSocket {
     if (!seed && had) { this.drop(); return; }
     this.introduce();
   }
-  subscribe(table: number | null): void {
+  /** roomSeed opens a private table; it stays here and only signs this connection's challenge. */
+  subscribe(table: number | null, roomSeed: Uint8Array | null = null): void {
     if (this.table === table) return;
-    this.table = table;
-    this.send(table === null ? { t: 'unsub' } : { t: 'sub', table });
+    this.table = table; this.room = roomSeed;
+    if (table === null) this.send({ t: 'unsub' }); else this.sub();
+  }
+  private sub(): void {
+    if (this.table === null || !this.hello) return;
+    this.send({ t: 'sub', table: this.table, ...(this.room ? { room: signRoomView(this.room, this.hello.chainId, this.table, this.hello.challenge) } : {}) });
   }
 
   private kick = (): void => {
@@ -91,7 +97,7 @@ export class NodeSocket {
         this.on.state('open');
         this.on.message(m);
         this.introduce();
-        if (this.table !== null) this.send({ t: 'sub', table: this.table });
+        this.sub();
         return;
       }
       this.on.message(m);

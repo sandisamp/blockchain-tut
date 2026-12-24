@@ -13,8 +13,8 @@ func samples() []Payload {
 	h := crypto.Sum("x")
 	c := CardReveal{Card: 7, Salt: h}
 	return []Payload{
-		&Transfer{crypto.Address{1}, 5}, &SetName{"abc"}, &Faucet{}, &CreateTable{"T", 1, 2, 6, 40, 400, 25000},
-		&JoinTable{1, 2, 3}, &LeaveTable{1}, &Action{1, 2, 3, 3, 9}, &SetSitOut{1, true}, &TopUp{1, 2},
+		&Transfer{crypto.Address{1}, 5}, &SetName{"abc"}, &Faucet{}, &CreateTable{"T", 1, 2, 6, 40, 400, 25000, nil}, &CreateTable{"T", 1, 2, 6, 40, 400, 25000, &Room{crypto.PubKey{4}, [16]byte{5}}},
+		&JoinTable{1, 2, 3, nil}, &JoinTable{1, 2, 3, &crypto.Sig{6}}, &LeaveTable{1}, &Action{1, 2, 3, 3, 9}, &SetSitOut{1, true}, &TopUp{1, 2},
 		&DealStart{1, 2, []crypto.Hash{h, h}}, &DealBoard{1, 2, []CardReveal{c, c, c}}, &DealShowdown{1, 2, []SeatReveal{{1, [2]CardReveal{c, c}}}},
 	}
 }

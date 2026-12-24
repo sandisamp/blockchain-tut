@@ -23,8 +23,8 @@ const (
 	FirstHandMs     = 1_500   // from having two eligible players to the deal
 	AwayTurnMs      = 5_000   // turn time for a player who already timed out in this hand
 	DealerTimeoutMs = 30_000  // a hand is voided if the dealer owes cards for this long
-	SitOutLimitMs   = 300_000 // a sitting-out player is paid out and removed
-	BustedLimitMs   = 180_000 // same for a player with no chips
+	SitOutLimitMs   = 5_000   // after the hand, a sitting-out player is paid out and the seat freed
+	BustedLimitMs   = 10_000  // same for a player with no chips, who can rebuy until then
 	EmptyTableMs    = 600_000 // an empty user-created table is deleted
 	NoWake          = ^uint64(0)
 )
@@ -45,6 +45,7 @@ type Seat struct {
 	SittingOut bool           `json:"sittingOut"`
 	Leaving    bool           `json:"leaving"`
 	Away       bool           `json:"away"`     // timed out and has not acted since
+	AutoOut    bool           `json:"autoOut"`  // sitting out only because of a timeout: acting undoes it
 	OutSince   uint64         `json:"outSince"` // clock when SittingOut was set
 }
 
@@ -87,6 +88,7 @@ type Table struct {
 	MinBuyIn   uint64         `json:"minBuyIn"`
 	MaxBuyIn   uint64         `json:"maxBuyIn"`
 	TurnMs     uint32         `json:"turnMs"`
+	Room       *types.Room    `json:"room"` // nil = public; never modified
 	Creator    crypto.Address `json:"creator"`
 	Permanent  bool           `json:"permanent"` // genesis table, never deleted
 	Seats      []*Seat        `json:"seats"`     // length = max seats
@@ -159,7 +161,7 @@ func New(id uint64, creator crypto.Address, p *types.CreateTable, clock uint64) 
 		return nil, errors.New("turn time must be 5 to 120 seconds")
 	}
 	return &Table{ID: id, Name: p.Name, SmallBlind: p.SmallBlind, BigBlind: p.BigBlind, MinBuyIn: p.MinBuyIn,
-		MaxBuyIn: p.MaxBuyIn, TurnMs: p.TurnMs, Creator: creator, Seats: make([]*Seat, p.MaxSeats), Button: -1, EmptyMs: clock}, nil
+		MaxBuyIn: p.MaxBuyIn, TurnMs: p.TurnMs, Room: p.Room, Creator: creator, Seats: make([]*Seat, p.MaxSeats), Button: -1, EmptyMs: clock}, nil
 }
 
 func (t *Table) SeatOf(a crypto.Address) int {
@@ -315,10 +317,11 @@ func (t *Table) SetSitOut(a crypto.Address, out bool, clock uint64) error {
 		return errors.New("no change")
 	case out:
 		s.sitOut(clock)
+		s.AutoOut = false
 	case s.Stack == 0:
 		return errors.New("no chips: top up first")
 	default:
-		s.SittingOut, s.Away, s.OutSince = false, false, 0
+		s.SittingOut, s.Away, s.AutoOut, s.OutSince = false, false, false, 0
 	}
 	t.schedule(clock)
 	return nil
@@ -339,11 +342,14 @@ func (t *Table) TopUp(b Bank, a crypto.Address, amount, clock uint64) error {
 	if s.Stack >= t.MaxBuyIn || amount > t.MaxBuyIn-s.Stack {
 		return errors.New("stack would exceed the maximum buy-in")
 	}
+	if s.Stack == 0 && amount < t.MinBuyIn {
+		return errors.New("a rebuy must be at least the minimum buy-in")
+	}
 	if err := b.ToEscrow(a, amount); err != nil {
 		return err
 	}
 	if s.Stack == 0 { // busted players are dealt back in
-		s.SittingOut, s.Away, s.OutSince = false, false, 0
+		s.SittingOut, s.Away, s.AutoOut, s.OutSince = false, false, false, 0
 	}
 	s.Stack += amount
 	t.schedule(clock)
@@ -375,6 +381,9 @@ func (t *Table) Act(b Bank, a crypto.Address, x *types.Action, clock uint64) err
 		return err
 	}
 	s.Away = false
+	if s.AutoOut {
+		s.SittingOut, s.AutoOut, s.OutSince = false, false, 0
+	}
 	switch engine.ActionKind(x.Kind) {
 	case engine.Fold:
 		h.Last[k] = LastAction{"fold", 0}
@@ -594,7 +603,10 @@ func (t *Table) finish(b Bank, clock uint64) error {
 		}
 		s.Stack = p.Stack
 		if s.Stack == 0 {
-			s.SittingOut, s.OutSince = true, clock
+			s.SittingOut = true
+		}
+		if s.SittingOut { // the seat is freed shortly, once everyone has seen the result
+			s.OutSince = clock
 		}
 	}
 	for i, s := range t.Seats {
@@ -664,7 +676,10 @@ func (t *Table) timeout(b Bank, clock uint64) error {
 	h := t.Hand
 	seat := h.E.ToAct
 	s := t.Seats[seat]
-	s.sitOut(clock)
+	if !s.SittingOut {
+		s.sitOut(clock)
+		s.AutoOut = true
+	}
 	s.Away = true
 	if !h.E.LegalActions(seat).CanCheck {
 		return t.fold(b, clock)

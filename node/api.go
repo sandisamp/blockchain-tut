@@ -110,7 +110,11 @@ func (n *Node) getTable(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 404, "no such table")
 		return
 	}
-	writeJSON(w, 200, n.viewTable(t, n.chain.Info().Tip.ClockMs))
+	v := n.viewTable(t, n.chain.Info().Tip.ClockMs)
+	if t.Room != nil {
+		v.Hand = nil // play in a private room is shown over WebSocket to those with the password
+	}
+	writeJSON(w, 200, v)
 }
 
 func (n *Node) postTx(w http.ResponseWriter, r *http.Request) {

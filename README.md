@@ -23,7 +23,14 @@ bots keep the tables busy. Open a second browser profile to play against yoursel
 - `data/` holds the chain and the node's secret keys, including the dealer seed, which reveals every deck. Never share
   it. Deleting it starts a new chain.
 - `./bin/node -http :8546 -data ./data2 -peer http://localhost:8545` runs a second node that re-verifies every block.
-- `http://localhost:8545/?scene=2d` uses a simple 2D table if 3D is too slow.
+- **2D or 3D**: the button at the top right switches at any time, even while 3D is loading. Without a graphics card
+  the game starts in 2D.
+- **Watch** any table with the eye button in the lobby.
+- **Private rooms**: "Open a table", then "Private room". Share the link or the password. Bets and results are still
+  on the public chain; the password decides who can sit down and watch.
+- **Seats**: "Stand up" frees your seat after the current hand. Out of chips, you have 10 seconds to add more.
+- A `data/` folder from before private rooms no longer opens. Start with a new one, for example `./bin/node -data ./data-v2`.
+  Your account key still works; balances start again.
 
 ## Layout
 

@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import * as ed from '@noble/ed25519';
-import { addressBytes, cardCommitment, encodeAddress, fromHex, toHex, Writer } from '../../src/wallet/codec.ts';
+import { addressBytes, cardCommitment, decodeAddress as addressBytesOf, encodeAddress, fromHex, toHex, Writer } from '../../src/wallet/codec.ts';
 import { evaluate } from '../../src/ui/cards.ts';
 
 const PORT = Number(process.argv[2] ?? 8545), CHAIN = 'p2pchip-mock', COIN = 1_000_000n;
@@ -24,7 +24,7 @@ const fail = (m) => { throw new Error(m); };
 
 let nextTable = 1;
 function addTable(name, sb, bb, maxSeats, creator = '', turnMs = 25000, lo = bb * 40n, hi = bb * 200n) {
-  const t = { id: nextTable++, name, smallBlind: sb, bigBlind: bb, maxSeats, minBuyIn: lo, maxBuyIn: hi, turnMs, creator, handNo: 0, seats: Array(maxSeats).fill(null), hand: null, nextAt: 0, botAt: 0 };
+  const t = { id: nextTable++, name, smallBlind: sb, bigBlind: bb, maxSeats, minBuyIn: lo, maxBuyIn: hi, turnMs, creator, handNo: 0, room: null, seats: Array(maxSeats).fill(null), hand: null, nextAt: 0, botAt: 0 };
   tables.set(t.id, t); return t;
 }
 const velvet = addTable('The Velvet Room', 10n * COIN, 20n * COIN, 6);
@@ -41,8 +41,9 @@ function sit(t, address, seat, buyIn) {
   if (buyIn < t.minBuyIn || buyIn > t.maxBuyIn) fail("buy-in is outside the table's limits");
   const a = account(address); if (a.balance < buyIn) fail('insufficient balance');
   a.balance -= buyIn; a.escrow += buyIn;
-  t.seats[seat] = { address, stack: buyIn, sittingOut: false, leaving: false };
+  t.seats[seat] = { address, stack: buyIn, sittingOut: false, leaving: false, outSince: 0 };
 }
+const provesRoom = (t, tag, body, sig) => { try { return ed.verify(sig, sha(tag, body), fromHex(t.room.key)); } catch { return false; } };
 const inHand = (t, seat) => t.hand && t.hand.phase !== 'complete' && t.hand.players.some((p) => p.seat === seat);
 function vacate(t, i) { const s = t.seats[i], a = account(s.address); a.escrow -= s.stack; a.balance += s.stack; t.seats[i] = null; }
 
@@ -113,7 +114,7 @@ function dealer(t) {
 function finish(t, payouts) {
   const h = t.hand; h.phase = 'complete'; h.toAct = -1; h.deadlineMs = 0; h.payouts = payouts; t.nextAt = clock + 6000;
   for (const w of payouts) at(h, w.seat).stack += w.amount;
-  for (const p of h.players) { const s = t.seats[p.seat], a = account(s.address); a.escrow += p.stack - s.stack; s.stack = p.stack; if (s.leaving) vacate(t, p.seat); else if (isBot(s.address) && s.stack < t.minBuyIn) { a.balance -= t.minBuyIn; a.escrow += t.minBuyIn; s.stack += t.minBuyIn; } else if (s.stack === 0n) s.sittingOut = true; }
+  for (const p of h.players) { const s = t.seats[p.seat], a = account(s.address); a.escrow += p.stack - s.stack; s.stack = p.stack; if (s.leaving) vacate(t, p.seat); else if (isBot(s.address) && s.stack < t.minBuyIn) { a.balance -= t.minBuyIn; a.escrow += t.minBuyIn; s.stack += t.minBuyIn; } else if (s.stack === 0n) s.sittingOut = true; if (t.seats[p.seat] === s) s.outSince = clock; }
 }
 function play(t, seat, kind, amount) {
   const h = t.hand, p = at(h, seat), l = legal(h); if (h.toAct !== seat) fail('not your turn');
@@ -150,12 +151,12 @@ function execute(from, type, r) {
     case 1: { const to = account(encodeAddress(r.raw(20))), v = r.u64(); if (v === 0n) fail('amount must be positive'); if (a.balance < v) fail('insufficient balance'); a.balance -= v; to.balance += v; touched.add(to.address); return `sent ${coins(v)} p2pCHIP to ${to.name || to.address.slice(0, 9)}`; }
     case 2: { const n = r.str(), k = n.toLowerCase(); if (!/^\w{3,16}$/.test(n)) fail('invalid name'); if (names.has(k) && names.get(k) !== from) fail('name is already taken'); names.delete(a.name.toLowerCase()); names.set(k, from); a.name = n; return `is now called ${n}`; }
     case 3: if (a.balance + a.escrow >= 100n * COIN || clock < a.faucetReadyAtMs) fail('faucet is not ready for this account'); a.balance += 10_000n * COIN; faucetLeft -= 10_000n * COIN; a.faucetReadyAtMs = clock + 60000; return 'claimed 10,000 p2pCHIP from the faucet';
-    case 4: { const t = addTable(r.str(), r.u64(), r.u64(), r.u8(), from); t.minBuyIn = r.u64(); t.maxBuyIn = r.u64(); t.turnMs = r.u32(); changed.add(t.id); return `opened ${t.name}`; }
-    case 5: { const t = tbl(), seat = r.u8(), v = r.u64(); sit(t, from, seat, v); changed.add(t.id); if (!t.nextAt && (!t.hand || t.hand.phase === 'complete')) t.nextAt = clock + 1500; return `sat down at ${t.name} with ${coins(v)}`; }
+    case 4: { const t = addTable(r.str(), r.u64(), r.u64(), r.u8(), from); t.minBuyIn = r.u64(); t.maxBuyIn = r.u64(); t.turnMs = r.u32(); if (r.u8()) t.room = { key: toHex(r.raw(32)), salt: toHex(r.raw(16)) }; changed.add(t.id); return `opened ${t.name}`; }
+    case 5: { const t = tbl(), seat = r.u8(), v = r.u64(), proof = r.u8() ? r.raw(64) : null; if (t.room && !(proof && provesRoom(t, 'p2pchip/roomjoin/v1', new Writer().str(CHAIN).u64(t.id).raw(addressBytesOf(from)).done(), proof))) fail('wrong room password'); sit(t, from, seat, v); changed.add(t.id); if (!t.nextAt && (!t.hand || t.hand.phase === 'complete')) t.nextAt = clock + 1500; return `sat down at ${t.name} with ${coins(v)}`; }
     case 6: { const t = tbl(), i = mine(t); changed.add(t.id); if (inHand(t, i) && !at(t.hand, i).folded) { t.seats[i].leaving = true; if (t.hand.toAct === i) play(t, i, 0, 0n); } else if (inHand(t, i)) t.seats[i].leaving = true; else vacate(t, i); return `left ${t.name}`; }
     case 7: { const t = tbl(), no = Number(r.u64()), seq = r.u32(), kind = r.u8(), v = r.u64(), i = mine(t); if (!t.hand || t.hand.handNo !== no || t.hand.seq !== seq) fail('stale action: the hand has moved on'); play(t, i, kind, v); t.seats[i].sittingOut = false; changed.add(t.id); return `${['folded', 'checked', 'called', `raised to ${coins(v)}`][kind]} at ${t.name}, hand ${no}`; }
-    case 8: { const t = tbl(), i = mine(t); t.seats[i].sittingOut = r.u8() === 1; if (!t.nextAt && (!t.hand || t.hand.phase === 'complete')) t.nextAt = clock + 1500; changed.add(t.id); return t.seats[i].sittingOut ? 'is sitting out' : 'is back in'; }
-    case 9: { const t = tbl(), v = r.u64(), i = mine(t); if (inHand(t, i)) fail('cannot top up during a hand'); if (a.balance < v) fail('insufficient balance'); if (t.seats[i].stack + v > t.maxBuyIn) fail('stack would exceed the maximum buy-in'); a.balance -= v; a.escrow += v; t.seats[i].stack += v; t.seats[i].sittingOut = false; changed.add(t.id); return `added ${coins(v)} at ${t.name}`; }
+    case 8: { const t = tbl(), i = mine(t); t.seats[i].sittingOut = r.u8() === 1; t.seats[i].outSince = clock; if (!t.nextAt && (!t.hand || t.hand.phase === 'complete')) t.nextAt = clock + 1500; changed.add(t.id); return t.seats[i].sittingOut ? 'is sitting out' : 'is back in'; }
+    case 9: { const t = tbl(), v = r.u64(), i = mine(t); if (inHand(t, i)) fail('cannot top up during a hand'); if (t.seats[i].stack === 0n && v < t.minBuyIn) fail('rebuy is below the minimum buy-in'); if (a.balance < v) fail('insufficient balance'); if (t.seats[i].stack + v > t.maxBuyIn) fail('stack would exceed the maximum buy-in'); a.balance -= v; a.escrow += v; t.seats[i].stack += v; t.seats[i].sittingOut = false; changed.add(t.id); return `added ${coins(v)} at ${t.name}`; }
     default: return fail('unknown transaction type');
   }
 }
@@ -189,7 +190,7 @@ function seal() {
     if (c.watch && (ac.has(c.watch) || tb.size)) c.send({ t: 'account', account: account(c.watch) });
   }
 }
-const summaryOf = (t) => ({ id: t.id, name: t.name, smallBlind: t.smallBlind, bigBlind: t.bigBlind, maxSeats: t.maxSeats, minBuyIn: t.minBuyIn, maxBuyIn: t.maxBuyIn, turnMs: t.turnMs, seated: t.seats.filter(Boolean).length, handNo: t.handNo, creator: t.creator });
+const summaryOf = (t) => ({ id: t.id, name: t.name, smallBlind: t.smallBlind, bigBlind: t.bigBlind, maxSeats: t.maxSeats, minBuyIn: t.minBuyIn, maxBuyIn: t.maxBuyIn, turnMs: t.turnMs, seated: t.seats.filter(Boolean).length, handNo: t.handNo, creator: t.creator, room: t.room });
 function view(t) {
   let hand = null;
   if (t.hand) { const { deck, salts, players, ...h } = t.hand; hand = { ...h, players: players.map(({ acted, ...p }) => p), pots: pots(t.hand), legal: legal(t.hand) }; }
@@ -204,6 +205,7 @@ setInterval(() => {
   const now = Date.now(), live = clock + Math.min(now - lastBlock, 5000);
   for (const t of tables.values()) {
     const h = t.hand;
+    t.seats.forEach((s, i) => { if (s?.sittingOut && !inHand(t, i) && live - s.outSince >= (s.stack ? 5000 : 10000)) { vacate(t, i); touched.add(s.address); changed.add(t.id); seal(); } });
     if (h && h.phase !== 'complete') {
       if (h.toAct < 0) { if (now >= t.botAt) { dealer(t); changed.add(t.id); seal(); } }
       else if (isBot(at(h, h.toAct).address)) { if (now >= t.botAt) { botMove(t); changed.add(t.id); seal(); } }
@@ -223,7 +225,7 @@ const http = createServer(async (req, res) => {
     if (what === 'account') return send(200, accounts.get(id) ?? { address: id, name: '', balance: '0', escrow: '0', nonce: 0, nextNonce: 0, faucetReadyAtMs: 0 });
     if (what === 'name') { const a = names.get(id.toLowerCase()); return a ? send(200, account(a)) : send(404, { error: 'unknown name' }); }
     if (what === 'tables') return send(200, { tables: [...tables.values()].map(summaryOf) });
-    if (what === 'table') { const t = tables.get(Number(id)); return t ? send(200, view(t)) : send(404, { error: 'this table does not exist' }); }
+    if (what === 'table') { const t = tables.get(Number(id)); return t ? send(200, t.room ? { ...view(t), hand: null } : view(t)) : send(404, { error: 'this table does not exist' }); }
     if (what === 'richlist') return send(200, { accounts: [...accounts.values()].sort((a, b) => (a.balance + a.escrow > b.balance + b.escrow ? -1 : 1)).slice(0, 20) });
     if (what === 'blocks') { const n = Math.min(100, Number(url.searchParams.get('limit') ?? 20)), end = Number(url.searchParams.get('from') ?? blocks.length - 1) + 1; return send(200, { blocks: blocks.slice(Math.max(0, end - n), end).reverse() }); }
     if (what === 'tx' && req.method === 'GET') return txIndex.has(id) ? send(200, txIndex.get(id)) : send(404, { error: 'not found' });
@@ -247,7 +249,7 @@ http.on('upgrade', (req, sock) => {
       const mask = buf.subarray(o, o + 4), data = Buffer.from(buf.subarray(o + 4, o + 4 + n)).map((x, i) => x ^ mask[i & 3]); buf = buf.subarray(o + 4 + n);
       if (op === 8) return gone(); if (op === 9) { frame(10, data); continue; } if (op !== 1) continue;
       const m = JSON.parse(data.toString());
-      if (m.t === 'sub') { const t = tables.get(m.table); if (!t) { c.send({ t: 'error', error: 'this table does not exist' }); continue; } c.table = m.table; c.send({ t: 'table', table: view(t) }); hole(c, true); }
+      if (m.t === 'sub') { const t = tables.get(m.table); if (!t) { c.send({ t: 'error', error: 'this table does not exist' }); continue; } if (t.room && !t.seats.some((s) => s && s.address === c.authed) && !(m.room && provesRoom(t, 'p2pchip/roomview/v1', new Writer().str(CHAIN).u64(t.id).raw(fromHex(challenge)).done(), fromHex(m.room)))) { c.send({ t: 'locked', table: t.id }); continue; } c.table = m.table; c.send({ t: 'table', table: view(t) }); hole(c, true); }
       else if (m.t === 'unsub') c.table = 0;
       else if (m.t === 'watch') { c.watch = m.address; c.send({ t: 'account', account: account(m.address) }); }
       else if (m.t === 'auth') {

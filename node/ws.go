@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/sandisamp/blockchain-tut/chain"
 	"github.com/sandisamp/blockchain-tut/crypto"
+	"github.com/sandisamp/blockchain-tut/poker"
 )
 
 const (
@@ -224,6 +225,20 @@ func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// mayWatch reports whether a client may follow a table: private ones need a seat or the room key.
+func (h *hub) mayWatch(c *client, t *poker.Table, proof string) bool {
+	if t.Room == nil || (c.authed != nil && t.SeatOf(*c.authed) >= 0) {
+		return true
+	}
+	var sig crypto.Sig
+	b, err := hex.DecodeString(proof)
+	if err != nil || len(b) != len(sig) {
+		return false
+	}
+	copy(sig[:], b)
+	return crypto.Verify(t.Room.Key, crypto.RoomViewHash(h.n.chain.Genesis().ChainID, t.ID, c.challenge), sig)
+}
+
 func (h *hub) handle(c *client, data []byte) {
 	var m struct {
 		T       string `json:"t"`
@@ -231,6 +246,7 @@ func (h *hub) handle(c *client, data []byte) {
 		Address string `json:"address"`
 		PubKey  string `json:"pubkey"`
 		Sig     string `json:"sig"`
+		Room    string `json:"room"`
 	}
 	err := json.Unmarshal(data, &m)
 	// Snapshots are read and queued under the hub lock, so they cannot overtake or trail the
@@ -243,8 +259,14 @@ func (h *hub) handle(c *client, data []byte) {
 	}
 	switch m.T {
 	case "sub":
-		if h.n.chain.Table(m.Table) == nil {
+		t := h.n.chain.Table(m.Table)
+		if t == nil {
 			c.push(errMsg("this table does not exist"))
+			return
+		}
+		if !h.mayWatch(c, t, m.Room) {
+			c.table = 0
+			c.push(enc(msg{"t": "locked", "table": t.ID}))
 			return
 		}
 		c.table = m.Table

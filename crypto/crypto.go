@@ -18,6 +18,8 @@ const (
 	DomainAddrSum  = "p2pchip/addrsum/v1"
 	DomainTx       = "p2pchip/tx/v1"
 	DomainAuth     = "p2pchip/auth/v1"
+	DomainRoomJoin = "p2pchip/roomjoin/v1"
+	DomainRoomView = "p2pchip/roomview/v1"
 	DomainCard     = "p2pchip/card/v1"
 	DomainBlock    = "p2pchip/block/v1"
 	DomainGenesis  = "p2pchip/genesis/v1"

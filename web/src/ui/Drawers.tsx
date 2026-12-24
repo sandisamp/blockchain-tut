@@ -6,7 +6,7 @@ import { Amount, Btn, CopyBtn, IconBtn, MiniCard, Toggle } from './common';
 import { ago, big, chips, clean, short, shortAddress, shortHash, UNIT, who } from './format';
 import { claimFaucet, lock, proveHole, refreshBlocks, refreshStatus } from './game';
 import { I } from './icons';
-import { getScene } from './sceneHost';
+import { getScene, switchView } from './sceneHost';
 import { changeSettings, myHole, set, useStore, type Drawer } from './store';
 
 const TITLES: Record<Drawer, string> = { account: 'Account', explorer: 'The chain', history: 'Hand history', fairness: 'Fair dealing', settings: 'Settings' };
@@ -128,9 +128,12 @@ function FairnessPane() {
 const QUALITIES: Quality[] = ['low', 'medium', 'high', 'ultra'];
 function SettingsPane() {
   const s = useStore((x) => x.settings), mode = useStore((x) => x.sceneMode), signedIn = useStore((x) => x.session === 'open');
+  const signal = useStore((x) => x.sceneLoading);
   const q = s.quality ?? getScene()?.getQuality() ?? 'medium';
   return (
     <>
+      <div className="field"><span className="label" id="v-l">Table view</span>
+        <div className="seg" role="radiogroup" aria-labelledby="v-l">{(['2d', '3d'] as const).map((x) => <button type="button" key={x} role="radio" aria-checked={x === (signal ?? mode)} onClick={() => void switchView(x)}>{x.toUpperCase()}</button>)}</div></div>
       <div className="field"><span className="label" id="q-l">Picture quality</span>
         <div className="seg" role="radiogroup" aria-labelledby="q-l">{QUALITIES.map((x) => <button type="button" key={x} role="radio" aria-checked={x === q} disabled={mode === '2d'} onClick={() => { getScene()?.setQuality(x); changeSettings({ quality: x }); }}>{x[0]!.toUpperCase() + x.slice(1)}</button>)}</div></div>
       <div className="field"><label htmlFor="vol">Volume</label>

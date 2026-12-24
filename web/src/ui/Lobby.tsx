@@ -1,7 +1,8 @@
 import type { TableSummary } from '../types';
-import { Btn } from './common';
+import { Btn, IconBtn } from './common';
+import { I } from './icons';
 import { big, chips, clean, short } from './format';
-import { bestTable, enterTable, quickSeat } from './game';
+import { bestTable, enterTable, openBuyIn, quickSeat } from './game';
 import { set, useStore } from './store';
 
 export function Lobby() {
@@ -42,15 +43,16 @@ function Row({ t, mine, balance }: { t: TableSummary; mine: boolean; balance: bi
   return (
     <div className={`trow ${mine ? 'mine' : ''}`} role="listitem">
       <button type="button" className="trow-main" onClick={() => enterTable(t.id)} aria-label={`Watch ${name}, blinds ${chips(t.smallBlind)} and ${chips(t.bigBlind)}, ${t.seated} of ${t.maxSeats} seated`}>
-        <span className="tname">{name}</span>
+        <span className="tname">{t.room && <span className="lock" title="Private room"><I.lock /><span className="sr">Private. </span></span>}{name}</span>
         <span className="tstakes num">{chips(t.smallBlind)} / {chips(t.bigBlind)}</span>
         <span className="tbuy num">{chips(t.minBuyIn)} – {chips(t.maxBuyIn)}<small>buy-in</small></span>
         <span className="pips" aria-hidden="true">{Array.from({ length: Math.min(t.maxSeats, 10) }, (_, i) => <i key={i} className={i < t.seated ? 'on' : ''} />)}</span>
       </button>
+      {!mine && !full && <IconBtn label={`Watch ${name}`} className="watch" onClick={() => enterTable(t.id)}><I.eye /></IconBtn>}
       {mine
         ? <Btn tone="brass" onClick={() => enterTable(t.id)}>Return</Btn>
         : full ? <Btn onClick={() => enterTable(t.id)}>Watch</Btn>
-          : <Btn onClick={() => set({ dialog: { kind: 'buyin', table: t, seat: -1 } })} disabled={big(t.minBuyIn) > balance} title={big(t.minBuyIn) > balance ? 'Your balance is below the minimum buy-in' : undefined}>Join</Btn>}
+          : <Btn onClick={() => openBuyIn(t, -1)} disabled={big(t.minBuyIn) > balance} title={big(t.minBuyIn) > balance ? 'Your balance is below the minimum buy-in' : undefined}>Join</Btn>}
     </div>
   );
 }

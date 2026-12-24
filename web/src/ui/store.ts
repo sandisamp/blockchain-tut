@@ -7,14 +7,15 @@ import type { LogHand } from './handLog';
 
 export type Drawer = 'account' | 'explorer' | 'history' | 'fairness' | 'settings';
 export type Dialog =
-  | { kind: 'buyin'; table: TableSummary; seat: number } | { kind: 'createTable' } | { kind: 'transfer' } | { kind: 'recovery' }
+  | { kind: 'buyin'; table: TableSummary; seat: number } | { kind: 'createTable' }
+  | { kind: 'room'; table: TableSummary; then: 'watch' | 'join'; seat: number } | { kind: 'invite' } | { kind: 'transfer' } | { kind: 'recovery' }
   | { kind: 'topup' } | { kind: 'leave' } | { kind: 'rename' } | { kind: 'forget' };
 export interface Toast { id: number; tone: 'info' | 'good' | 'bad'; text: string }
-export interface Settings { quality: Quality | null; volume: number; muted: boolean; ambience: boolean }
+export interface Settings { view: '2d' | '3d' | null; quality: Quality | null; volume: number; muted: boolean; ambience: boolean }
 export type PreAction = 'checkFold' | 'callAny';
 
 export interface State {
-  progress: number; sceneReady: boolean; sceneMode: '3d' | '2d' | null; sceneNotice: string | null;
+  progress: number; sceneReady: boolean; sceneMode: '3d' | '2d' | null; sceneNotice: string | null; sceneLoading: '2d' | '3d' | null;
   session: 'none' | 'locked' | 'open'; vault: Vault | null; settingUp: string | null;
   conn: ConnState; everConnected: boolean; authed: boolean;
   account: Account | null; status: ChainStatus | null; tables: TableSummary[] | null; mySeats: number[];
@@ -27,11 +28,12 @@ export interface State {
 }
 
 const SETTINGS_KEY = 'p2pchip.settings.v1';
-const defaults: Settings = { quality: null, volume: 0.7, muted: false, ambience: false };
+const defaults: Settings = { view: null, quality: null, volume: 0.7, muted: false, ambience: false };
 function loadSettings(): Settings {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>;
     return {
+      view: s.view === '2d' || s.view === '3d' ? s.view : null,
       quality: ['low', 'medium', 'high', 'ultra'].includes(s.quality as string) ? s.quality! : null,
       volume: typeof s.volume === 'number' ? Math.min(1, Math.max(0, s.volume)) : defaults.volume,
       muted: s.muted === true, ambience: s.ambience === true,
@@ -40,7 +42,7 @@ function loadSettings(): Settings {
 }
 
 export const useStore = create<State>()(() => ({
-  progress: 0, sceneReady: false, sceneMode: null, sceneNotice: null,
+  progress: 0, sceneReady: false, sceneMode: null, sceneNotice: null, sceneLoading: null,
   session: 'none', vault: null, settingUp: null,
   conn: 'connecting', everConnected: false, authed: false,
   account: null, status: null, tables: null, mySeats: [], blocks: [],

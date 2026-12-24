@@ -30,8 +30,12 @@ type GenesisAccount struct {
 	Bot     bool           `json:"bot"`
 }
 
+// RulesVersion changes whenever blocks made by older code would execute differently.
+const RulesVersion = 2
+
 // Genesis fixes everything two nodes must agree on before block 1.
 type Genesis struct {
+	Rules       int                 `json:"rules"`
 	ChainID     string              `json:"chainId"`
 	TimestampMs uint64              `json:"timestampMs"`
 	Proposer    crypto.PubKey       `json:"proposer"`
@@ -57,7 +61,7 @@ func DefaultTables() []types.CreateTable {
 }
 
 func NewGenesis(chainID string, ts uint64, proposer, dealer crypto.PubKey, accounts []GenesisAccount) *Genesis {
-	return &Genesis{ChainID: chainID, TimestampMs: ts, Proposer: proposer, Dealer: dealer,
+	return &Genesis{Rules: RulesVersion, ChainID: chainID, TimestampMs: ts, Proposer: proposer, Dealer: dealer,
 		Faucet: FaucetPool, Treasury: TreasuryPool, ProposerBal: ProposerAmount, Accounts: accounts, Tables: DefaultTables()}
 }
 
@@ -73,6 +77,10 @@ func (g *Genesis) Hash() crypto.Hash {
 // build creates the initial state and block 0. Block 0 is unsigned; it is fully determined by
 // the genesis file and its PrevHash is the genesis hash.
 func (g *Genesis) build() (*State, *types.Block, error) {
+	if g.Rules != RulesVersion {
+		return nil, nil, fmt.Errorf("this chain uses rules version %d but this program runs version %d; "+
+			"start a new chain in another folder with -data, or keep using the older program", g.Rules, RulesVersion)
+	}
 	if g.ChainID == "" || len(g.ChainID) > types.MaxChainID {
 		return nil, nil, errors.New("genesis: bad chain id")
 	}

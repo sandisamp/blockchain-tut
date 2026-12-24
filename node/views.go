@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -43,18 +44,25 @@ func viewAccount(a crypto.Address, v chain.Account, next uint64) accountView {
 	return accountView{a.String(), v.Name, amount(v.Balance), amount(v.Escrow), v.Nonce, next, v.FaucetReadyMs, v.Bot}
 }
 
+// roomView lets a client turn a password into the room key and check it locally.
+type roomView struct {
+	Key  string `json:"key"`
+	Salt string `json:"salt"`
+}
+
 type tableSummary struct {
-	ID         uint64 `json:"id"`
-	Name       string `json:"name"`
-	SmallBlind amount `json:"smallBlind"`
-	BigBlind   amount `json:"bigBlind"`
-	MaxSeats   int    `json:"maxSeats"`
-	MinBuyIn   amount `json:"minBuyIn"`
-	MaxBuyIn   amount `json:"maxBuyIn"`
-	TurnMs     uint32 `json:"turnMs"`
-	Seated     int    `json:"seated"`
-	HandNo     uint64 `json:"handNo"`
-	Creator    string `json:"creator"` // "" for the genesis tables
+	ID         uint64    `json:"id"`
+	Name       string    `json:"name"`
+	SmallBlind amount    `json:"smallBlind"`
+	BigBlind   amount    `json:"bigBlind"`
+	MaxSeats   int       `json:"maxSeats"`
+	MinBuyIn   amount    `json:"minBuyIn"`
+	MaxBuyIn   amount    `json:"maxBuyIn"`
+	TurnMs     uint32    `json:"turnMs"`
+	Seated     int       `json:"seated"`
+	HandNo     uint64    `json:"handNo"`
+	Creator    string    `json:"creator"` // "" for the genesis tables
+	Room       *roomView `json:"room"`    // null for public tables
 }
 
 type seatView struct {
@@ -135,7 +143,10 @@ type tableView struct {
 
 func viewSummary(t *poker.Table) tableSummary {
 	v := tableSummary{t.ID, t.Name, amount(t.SmallBlind), amount(t.BigBlind), len(t.Seats), amount(t.MinBuyIn),
-		amount(t.MaxBuyIn), t.TurnMs, t.Seated(), t.HandNo, ""}
+		amount(t.MaxBuyIn), t.TurnMs, t.Seated(), t.HandNo, "", nil}
+	if t.Room != nil {
+		v.Room = &roomView{t.Room.Key.String(), hex.EncodeToString(t.Room.Salt[:])}
+	}
 	if !t.Creator.IsZero() {
 		v.Creator = t.Creator.String()
 	}

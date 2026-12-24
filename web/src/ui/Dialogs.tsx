@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Account, TableSummary } from '../types';
 import { api } from '../net/api';
 import { decodeAddress, encodeRecoveryKey } from '../wallet/codec';
-import { Amount, Btn, CopyBtn, Field, Modal, Password, useSubmit } from './common';
+import { inviteLink, MIN_ROOM_PASSWORD, roomPassword, suggestPassword } from '../wallet/room';
+import { Amount, Btn, CopyBtn, Field, Modal, Password, Toggle, useSubmit } from './common';
 import { big, chips, clampBig, clean, parseChips, shortAddress, who } from './format';
-import { createTable, defaultBuyIn, forgetAccount, join, leaveTable, markBackedUp, rename, revealSeed, topUp, transfer, validName } from './game';
+import { createTable, defaultBuyIn, forgetAccount, join, leaveTable, markBackedUp, rename, revealSeed, topUp, transfer, unlockRoom, validName } from './game';
 import { handPlayer, inLiveHand, set, toast, useMySeat, useStore } from './store';
 
 const done = () => set({ dialog: null });
@@ -15,6 +16,8 @@ export function Dialogs() {
     case 'buyin': return <BuyIn table={d.table} seat={d.seat} />;
     case 'topup': return <TopUp />;
     case 'createTable': return <CreateTable />;
+    case 'room': return <Room table={d.table} then={d.then} seat={d.seat} />;
+    case 'invite': return <Invite />;
     case 'transfer': return <Transfer />;
     case 'recovery': return <Recovery />;
     case 'rename': return <Rename />;
@@ -80,7 +83,9 @@ function TopUp() {
   const me = useMySeat();
   const room = t && me ? big(t.maxBuyIn) - big(me.stack) : 0n;
   const hi = clampBig(room, 0n, balance);
-  const lo = clampBig(big(t?.bigBlind), 0n, hi);
+  const rebuy = !!me && big(me.stack) === 0n; // the chain wants a full buy-in after busting
+  const lo = clampBig(big(rebuy ? t?.minBuyIn : t?.bigBlind), 0n, hi);
+  const short = rebuy && hi < big(t?.minBuyIn);
   const [v, setV] = useState(hi);
   const busy = inLiveHand(t, me);
   const s = useSubmit(async () => { await topUp(clampBig(v, lo, hi)); toast(`${chips(clampBig(v, lo, hi))} added to your stack.`, 'good'); done(); });
@@ -88,9 +93,10 @@ function TopUp() {
     <Modal title="Add chips">
       {hi <= 0n ? <p className="lede">{room <= 0n ? 'Your stack is already at the table maximum.' : 'Your wallet is empty.'}</p>
         : <AmountSlider lo={lo} hi={hi} step={big(t?.bigBlind) || 1n} value={clampBig(v, lo, hi)} onChange={setV} bb={big(t?.bigBlind)} />}
+      {short && hi > 0n && <p className="error">Your wallet holds less than the minimum buy-in.</p>}
       {busy && <p className="lede">Chips can be added once this hand is over.</p>}
       {s.error && <p className="error" role="alert">{s.error}</p>}
-      <footer><span className="dimmer">Balance <Amount v={balance} /></span><Btn tone="brass" className="big" busy={s.busy} disabled={hi <= 0n || busy} onClick={s.run}>Add chips</Btn></footer>
+      <footer><span className="dimmer">Balance <Amount v={balance} /></span><Btn tone="brass" className="big" busy={s.busy} disabled={hi <= 0n || busy || short} onClick={s.run}>Add chips</Btn></footer>
     </Modal>
   );
 }
@@ -98,8 +104,10 @@ function TopUp() {
 const STAKES: [number, number][] = [[5, 10], [25, 50], [50, 100], [100, 200], [250, 500]];
 function CreateTable() {
   const [name, setName] = useState(''); const [stake, setStake] = useState(1); const [max, setMax] = useState(6); const [turn, setTurn] = useState(20);
+  const [secret, setSecret] = useState(false); const [pw, setPw] = useState(suggestPassword);
   const [sb, bb] = STAKES[stake]!.map((x) => BigInt(x) * 1_000_000n) as [bigint, bigint];
-  const s = useSubmit(() => createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: max, minBuyIn: bb * 40n, maxBuyIn: bb * 200n, turnMs: turn * 1000 }));
+  const s = useSubmit(() => createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: max, minBuyIn: bb * 40n, maxBuyIn: bb * 200n, turnMs: turn * 1000 }, secret ? pw : null));
+  const weak = secret && pw.trim().length < MIN_ROOM_PASSWORD;
   const Pick = <T extends number>({ label, options, value, on, show }: { label: string; options: T[]; value: T; on(v: T): void; show?(v: T): string }) => (
     <div className="field"><span className="label" id={`p-${label}`}>{label}</span><div className="seg" role="radiogroup" aria-labelledby={`p-${label}`}>
       {options.map((o) => <button type="button" key={o} role="radio" aria-checked={o === value} onClick={() => on(o)}>{show ? show(o) : o}</button>)}
@@ -112,9 +120,45 @@ function CreateTable() {
         {Pick({ label: 'Blinds', options: STAKES.map((_, i) => i), value: stake, on: setStake, show: (i) => STAKES[i]!.join(' / ') })}
         {Pick({ label: 'Seats', options: [2, 3, 4, 5, 6], value: max, on: setMax })}
         {Pick({ label: 'Time to act', options: [10, 20, 30, 60], value: turn, on: setTurn, show: (x) => `${x} s` })}
+        <Toggle label="Private room" checked={secret} onChange={setSecret} />
+        {secret && <Field label="Room password" hint="Only people with this password can sit down or watch" error={weak ? `At least ${MIN_ROOM_PASSWORD} characters` : null}>
+          {(id, d) => <input id={id} aria-describedby={d} className="mono" value={pw} onChange={(e) => setPw(e.target.value)} maxLength={64} spellCheck={false} autoComplete="off" />}
+        </Field>}
         {s.error && <p className="error" role="alert">{s.error}</p>}
-        <footer><span className="dimmer num">Buy-in {chips(bb * 40n)} – {chips(bb * 200n)}</span><Btn tone="brass" type="submit" className="big" busy={s.busy} disabled={!name.trim()}>Open table</Btn></footer>
+        <footer><span className="dimmer num">Buy-in {chips(bb * 40n)} – {chips(bb * 200n)}</span><Btn tone="brass" type="submit" className="big" busy={s.busy} disabled={!name.trim() || weak}>{secret ? 'Open room' : 'Open table'}</Btn></footer>
       </form>
+    </Modal>
+  );
+}
+
+function Room({ table, then, seat }: { table: TableSummary; then: 'watch' | 'join'; seat: number }) {
+  const [pw, setPw] = useState('');
+  const s = useSubmit(() => unlockRoom(table, pw, then, seat));
+  return (
+    <Modal title={clean(table.name, 32) || `Table ${table.id}`}>
+      <form onSubmit={(e) => { e.preventDefault(); s.run(); }}>
+        <Field label="Room password" hint="Ask the host for it" error={s.error}>
+          {(id, d) => <input id={id} aria-describedby={d} className="mono" value={pw} onChange={(e) => { setPw(e.target.value); s.clear(); }} maxLength={64} spellCheck={false} autoComplete="off" autoFocus />}
+        </Field>
+        <footer><span /><Btn tone="brass" type="submit" className="big" busy={s.busy} disabled={!pw.trim()}>Enter</Btn></footer>
+      </form>
+    </Modal>
+  );
+}
+
+function Invite() {
+  const t = useStore((s) => s.table) ?? null;
+  const id = useStore((s) => s.tableId), tables = useStore((s) => s.tables);
+  const password = roomPassword(t?.room ?? tables?.find((x) => x.id === id)?.room);
+  if (!password || id === null) return null;
+  const link = inviteLink(id, password);
+  return (
+    <Modal title="Invite players">
+      <p className="lede">Send the link, or tell people the password. Either one lets them in.</p>
+      <div className="share"><span className="label">Link</span><code className="mono">{link}</code><CopyBtn text={link} label="Copy link" /></div>
+      <div className="share"><span className="label">Password</span><code className="mono">{password}</code><CopyBtn text={password} label="Copy password" /></div>
+      <p className="dimmer small">Bets and results are still recorded on the public chain, under player names. Cards that are not shown down stay secret.</p>
+      <footer><span /><Btn tone="brass" className="big" onClick={done}>Done</Btn></footer>
     </Modal>
   );
 }

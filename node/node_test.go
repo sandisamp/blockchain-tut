@@ -58,6 +58,8 @@ func get(t *testing.T, url string) (int, http.Header, string) {
 	return r.StatusCode, r.Header, string(b)
 }
 
+const testChain = "p2pchip-2"
+
 func postTx(t *testing.T, url string, raw []byte) (int, string) {
 	t.Helper()
 	r, err := http.Post(url+"/api/tx", "application/json", strings.NewReader(`{"raw":"`+hex.EncodeToString(raw)+`"}`))
@@ -107,7 +109,7 @@ func (c *wsConn) write(v any) {
 }
 
 func (c *wsConn) auth(k *crypto.Key) {
-	sig := k.Sign(crypto.AuthHash("p2pchip-1", c.ch))
+	sig := k.Sign(crypto.AuthHash(testChain, c.ch))
 	c.write(msg{"t": "auth", "pubkey": k.Pub, "sig": hex.EncodeToString(sig[:])})
 }
 
@@ -162,7 +164,7 @@ func TestNodeEndToEnd(t *testing.T) {
 
 	// bad input
 	a, b := tkey(1), tkey(2)
-	good := types.NewTx(a, "p2pchip-1", 0, &types.Faucet{})
+	good := types.NewTx(a, testChain, 0, &types.Faucet{})
 	bad := bytes.Clone(good.Raw)
 	bad[len(bad)-1] ^= 1
 	if code, _ := postTx(t, url, bad); code != 400 {
@@ -176,7 +178,7 @@ func TestNodeEndToEnd(t *testing.T) {
 	if code, body := postTx(t, furl, good.Raw); code != 200 || !strings.Contains(body, good.Hash.String()) {
 		t.Fatal(code, body)
 	}
-	if code, body := postTx(t, url, types.NewTx(b, "p2pchip-1", 0, &types.Faucet{}).Raw); code != 200 {
+	if code, body := postTx(t, url, types.NewTx(b, testChain, 0, &types.Faucet{}).Raw); code != 200 {
 		t.Fatal(body)
 	}
 	eventually(t, "follower has the tx", func() bool { c, _, _ := get(t, furl+"/api/tx/"+good.Hash.String()); return c == 200 })
@@ -192,13 +194,13 @@ func TestNodeEndToEnd(t *testing.T) {
 	ca.auth(a)
 	cb.auth(b)
 	// Signature by one key presented with the other's public key.
-	sig := b.Sign(crypto.AuthHash("p2pchip-1", cheat.ch))
+	sig := b.Sign(crypto.AuthHash(testChain, cheat.ch))
 	cheat.write(msg{"t": "auth", "pubkey": a.Pub, "sig": hex.EncodeToString(sig[:])})
 	if m := cheat.wait("error", 3*time.Second); m == nil {
 		t.Fatal("forged auth accepted")
 	}
 	for i, k := range []*crypto.Key{a, b} {
-		if code, body := postTx(t, url, types.NewTx(k, "p2pchip-1", 1, &types.JoinTable{Table: 3, Seat: uint8(i), BuyIn: 5000 * coin}).Raw); code != 200 {
+		if code, body := postTx(t, url, types.NewTx(k, testChain, 1, &types.JoinTable{Table: 3, Seat: uint8(i), BuyIn: 5000 * coin}).Raw); code != 200 {
 			t.Fatal(body)
 		}
 	}

@@ -26,8 +26,8 @@ every level. A tx whose execution fails is not included (it is rejected at submi
 | 1 | Transfer | to[20] u64 amount |
 | 2 | SetName | str name (3-16 chars, [a-zA-Z0-9_], unique case-insensitively, may be changed) |
 | 3 | Faucet | empty. Pays 10,000 p2pCHIP from the faucet allocation when wallet+escrow < 100 p2pCHIP, at most once per 60 s of chain clock per account |
-| 4 | CreateTable | str name(1-32), u64 smallBlind, u64 bigBlind, u8 maxSeats(2-6), u64 minBuyIn, u64 maxBuyIn, u32 turnMs(5000-120000) |
-| 5 | JoinTable | u64 tableId, u8 seat (255=any), u64 buyIn |
+| 4 | CreateTable | str name(1-32), u64 smallBlind, u64 bigBlind, u8 maxSeats(2-6), u64 minBuyIn, u64 maxBuyIn, u32 turnMs(5000-120000), bool private [, roomKey[32], salt[16]] |
+| 5 | JoinTable | u64 tableId, u8 seat (255=any), u64 buyIn, bool hasProof [, proof sig[64]] |
 | 6 | LeaveTable | u64 tableId. Paid out immediately if not in a live hand; otherwise the hand is folded when their turn comes and the payout follows the hand |
 | 7 | Action | u64 tableId, u64 handNo, u32 seq, u8 kind(0 fold,1 check,2 call,3 raise-to), u64 amount |
 | 8 | SetSitOut | u64 tableId, u8 0/1 |
@@ -59,7 +59,7 @@ sitting out. After a hand completes the next starts no sooner than 6000 clock-ms
 - `GET /api/richlist` -> `{accounts:[Account]}` top 20
 
 Account: `{address,name,balance,escrow,nonce,nextNonce,faucetReadyAtMs}` (nextNonce counts pending txs)
-TableSummary: `{id,name,smallBlind,bigBlind,maxSeats,minBuyIn,maxBuyIn,turnMs,seated,handNo,creator}`
+TableSummary: `{id,name,smallBlind,bigBlind,maxSeats,minBuyIn,maxBuyIn,turnMs,seated,handNo,creator,room: null|{key,salt}}`
 BlockInfo: `{height,hash,prevHash,timestampMs,proposer,stateRoot,txs:[{hash,type,typeName,from,fromName,summary}]}`
 
 Table:
@@ -83,7 +83,7 @@ when the hand completes.
 
 ## WebSocket `GET /ws`  (JSON both ways)
 Client -> server:
-- `{"t":"sub","table":ID}` / `{"t":"unsub"}` (one table per connection) ; `{"t":"watch","address":"p2p..."}` for account pushes
+- `{"t":"sub","table":ID,"room":hex?}` / `{"t":"unsub"}` (one table per connection; `room` is the view proof of a private table) ; `{"t":"watch","address":"p2p..."}` for account pushes
 - `{"t":"auth","pubkey":hex,"sig":hex}` with sig over `sha256("p2pchip/auth/v1" || str(chainId) || challenge[32])`; unlocks own hole cards
 
 Server -> client:
@@ -92,6 +92,7 @@ Server -> client:
 - `{"t":"table","table":Table}` on sub and on every change (each block that changed it gives one message)
 - `{"t":"account","account":Account}` on watch and change
 - `{"t":"hole","table":ID,"handNo","seat","cards":[int,int],"salts":[hex,hex],"indexes":[int,int]}` only to the authed owner, on deal and again on auth/sub
+- `{"t":"locked","table":ID}` instead of `table` when a private table was asked for without a valid proof
 - `{"t":"authed","address"}` , `{"t":"error","error"}`
 
 ## Known limits of v1
@@ -106,5 +107,24 @@ change them afterwards. Trustless dealing (PLAN.md section 4) replaces the DealS
 - `lastAction.amount` is the total street bet (0 for fold/check) and clears on a new street, except folds.
 - `deadlineMs` is the dealer's 30 s limit while `toAct` is -1.
 - Transactions in a block run before timeouts, so an included action beats its own deadline.
-- After a timeout a player gets 5 s turns until they act. Busted players are removed after 3 minutes, sit-outs after 5.
+- Seats are freed quickly, always on the chain clock and never during a hand. A player who sits out finishes the hand
+  they are in; 5 s later the seat is open and the stack is back in the wallet. A player without chips has 10 s to add at
+  least the minimum buy-in. A timeout sits the player out the same way (with 5 s turns meanwhile), but acting later in
+  the same hand cancels it. `SetSitOut(false)` keeps the seat.
   Empty user-made tables are deleted after 10 minutes. At most 3 open tables per account.
+
+## Private tables
+The browser turns the room password into an Ed25519 key: seed = PBKDF2-HMAC-SHA256(NFKC(trimmed password),
+`"p2pchip/room/v1" || salt[16]`, 600000 iterations, 32 bytes). Only the public key and the salt go on the chain.
+- Join proof: signature by the room key over `sha256("p2pchip/roomjoin/v1" || str(chainId) || u64 table || address[20])`.
+  It names the joining address, so a copied proof is useless to anyone else. Checked by every node.
+- View proof: signature over `sha256("p2pchip/roomview/v1" || str(chainId) || u64 table || challenge[32])`, valid for
+  one connection. An authenticated seated player needs none.
+- `GET /api/table/ID` returns `hand: null` for a private table.
+- What stays public: the room's name, stakes and players, and every bet and shown card, because blocks are public.
+  The password controls who may sit and whom the node serves a live view. It does not encrypt the game.
+- The key and salt are public, so a weak password can be guessed offline. The client suggests a random one.
+
+## Rules version
+`Genesis.Rules` (now 2) names the rules a chain was made with. A node refuses a data folder with other rules, because
+replaying old blocks under new rules would give different results.

@@ -6,7 +6,7 @@ import { describeHand } from './cards';
 import { raisePresets } from './betting';
 import { Amount, Btn, useFrame } from './common';
 import { big, chips, clampBig, parseChips, who } from './format';
-import { act, sitOut } from './game';
+import { act, openBuyIn, sitOut } from './game';
 import { getScene } from './sceneHost';
 import { Medallion, stackOf, turnLeft } from './TableHud';
 import { actionKey, handPlayer, inLiveHand, myHole, set, useMySeat, useStore, type PreAction } from './store';
@@ -58,7 +58,7 @@ export function Dock() {
     return (
       <section className="dock slim" aria-label="Table">
         <span className="dock-note">{joining ? 'Taking your seat' : full ? 'Watching. The table is full.' : 'Watching'}</span>
-        {!joining && !full && signedIn && <Btn tone="brass" onClick={() => set({ dialog: { kind: 'buyin', table: t, seat: -1 } })}>Take a seat</Btn>}
+        {!joining && !full && signedIn && <Btn tone="brass" onClick={() => openBuyIn(t, -1)}>Take a seat</Btn>}
       </section>
     );
   }
@@ -168,6 +168,7 @@ const PRE: { id: PreAction; label: string }[] = [{ id: 'checkFold', label: 'Chec
 function Waiting({ t, h, me, leaving }: { t: Table; h: Hand | null; me: Seat; leaving: boolean }) {
   const { sittingOut } = me, stack = big(me.stack);
   const pre = useStore((s) => s.pre);
+  const settled = useStore((s) => !h || h.phase !== 'complete' || s.revealed === h.handNo);
   const p = handPlayer(t, me);
   const live = inLiveHand(t, me);
   const playing = live && p && !p.folded;
@@ -183,8 +184,8 @@ function Waiting({ t, h, me, leaving }: { t: Table; h: Hand | null; me: Seat; le
     );
   }
   if (leaving) return <div className="wait"><span className="dock-note">{live ? 'Leaving after this hand' : 'Leaving the table'}</span></div>;
-  if (!live && stack === 0n && h?.phase !== 'complete') return <div className="wait"><span className="dock-note">You are out of chips</span><Btn tone="brass" onClick={() => set({ dialog: { kind: 'topup' } })}>Add chips</Btn></div>;
-  if (sittingOut) return <div className="wait"><span className="dock-note">You are sitting out</span><Btn tone="brass" onClick={() => void sitOut(false)} disabled={stack === 0n && !live}>Deal me in</Btn></div>;
+  if (!live && stack === 0n && settled) return <div className="wait"><span className="dock-note">Out of chips. Add more now to keep your seat</span><Btn tone="brass" onClick={() => set({ dialog: { kind: 'topup' } })}>Add chips</Btn></div>;
+  if (sittingOut) return <div className="wait"><span className="dock-note">{live ? 'You leave your seat after this hand' : 'Leaving your seat'}</span><Btn tone="brass" onClick={() => void sitOut(false)} disabled={stack === 0n && !live}>Keep my seat</Btn></div>;
   return (
     <div className="wait"><span className="dock-note">
       {playing ? (p.allIn && h?.phase !== 'complete' ? 'You are all in' : 'Dealing')

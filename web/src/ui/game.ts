@@ -4,12 +4,13 @@ import { api, ApiError, blankAccount, NetworkError } from '../net/api';
 import { syncClock } from '../net/clock';
 import { NodeSocket, type HoleMsg, type ServerMsg } from '../net/socket';
 import { TxDropped, TxQueue } from '../net/txqueue';
-import { addressOf, cardCommitment, payloads, type ActionName, type CreateTableParams, type Payload } from '../wallet/codec';
+import { addressOf, cardCommitment, payloads, signRoomJoin, type ActionName, type CreateTableParams, type Payload } from '../wallet/codec';
 import * as vaults from '../wallet/vault';
+import { forgetRooms, makeRoom, openRoom, readInvite, roomSeed } from '../wallet/room';
 import { isCard } from './cards';
 import { big, chips, clampBig, clean } from './format';
 import { advanceLog } from './handLog';
-import { actionKey, get, mySeatAt, set, toast } from './store';
+import { actionKey, get, inLiveHand, mySeatAt, set, toast } from './store';
 
 let seed: Uint8Array | null = null;
 let queue: TxQueue | null = null;
@@ -20,6 +21,7 @@ let revealTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---- errors ----
 const FRIENDLY: [RegExp, string][] = [
+  [/room password/i, 'That room password is not right.'],
   [/insufficient|not enough|balance/i, 'Not enough p2pCHIP for that.'],
   [/name.*(taken|exists|in use|used)|(taken|exists).*name/i, 'That name is already taken.'],
   [/seat.*(taken|occupied)|occupied/i, 'Someone just took that seat.'],
@@ -57,6 +59,7 @@ const throttle = (fn: () => Promise<void>, ms: number) => {
 export const refreshTables = throttle(async () => {
   const tables = await api.tables();
   set({ tables });
+  void acceptInvite();
   // The list does not say who sits where, so look only when this account has chips in play.
   const s = get();
   const me = s.vault?.address;
@@ -97,6 +100,7 @@ function onTable(t: Table): void {
     }
   }
   const gone = !me && s.leaving;
+  const had = me ? null : mySeatAt(prev, s.vault?.address);
   set({
     table: t, log: advanceLog(s.log, prev, t), joining: s.joining && !me,
     ...(sameHand ? {} : { pre: null, revealed: -1 }),
@@ -106,6 +110,11 @@ function onTable(t: Table): void {
     exitTable();
     toast(stack > 0n ? `${chips(stack)} p2pCHIP is back in your wallet.` : 'You left the table.', 'good');
     return;
+  }
+  if (had) { // stood up, ran out of chips, or was away: the seat is open again and I am a spectator
+    const stack = big(had.stack);
+    set((x) => ({ hole: null, pre: null, dialog: x.dialog?.kind === 'topup' || x.dialog?.kind === 'leave' ? null : x.dialog }));
+    toast(stack > 0n ? `You gave up your seat. ${chips(stack)} p2pCHIP is back in your wallet.` : 'You ran out of chips, so your seat is open. You can keep watching.', stack > 0n ? 'good' : 'info');
   }
   runPreAction(t, me?.seat);
 }
@@ -147,6 +156,13 @@ function onMessage(m: ServerMsg): void {
       break;
     }
     case 'hole': if (Array.isArray(m.cards) && m.cards.length === 2 && m.cards.every(isCard) && m.table === get().tableId) set({ hole: m }); break;
+    case 'locked': {
+      const t = get().tables?.find((x) => x.id === m.table);
+      if (get().tableId !== m.table) break;
+      exitTable();
+      if (t) set({ dialog: { kind: 'room', table: t, then: 'watch', seat: -1 } });
+      break;
+    }
     case 'authed': set({ authed: true }); break;
     case 'error':
       if (get().tableId !== null && !get().table) exitTable();
@@ -228,7 +244,7 @@ export async function unlock(password: string, stay: boolean): Promise<void> {
   openSession(s, vault);
 }
 export function lock(): void {
-  vaults.forgetTab(); seed?.fill(0); seed = null; queue = null;
+  vaults.forgetTab(); forgetRooms(); seed?.fill(0); seed = null; queue = null;
   exitTable();
   socket.identify(null, null);
   set({ session: 'locked', account: null, drawer: null, dialog: null, authed: false, mySeats: [], hole: null });
@@ -244,11 +260,45 @@ export async function rename(name: string): Promise<void> { try { await send(pay
 export async function transfer(to: string, amount: bigint): Promise<void> { try { await send(payloads.transfer(to, amount)); } catch (e) { throw new Error(explain(e)); } }
 
 // ---- tables ----
+/** A private table I hold no password for. Seated players get in without one. */
+const needsPassword = (t: TableSummary | undefined): t is TableSummary => !!t?.room && !roomSeed(t.room);
+export function openBuyIn(table: TableSummary, seat: number): void {
+  set({ dialog: needsPassword(table) ? { kind: 'room', table, then: 'join', seat } : { kind: 'buyin', table, seat } });
+}
+export async function unlockRoom(table: TableSummary, password: string, then: 'watch' | 'join', seat: number): Promise<void> {
+  if (!table.room || !(await openRoom(table.room, password))) throw new Error('That room password is not right.');
+  set({ dialog: null });
+  if (then === 'join') openBuyIn(table, seat); else enterTable(table.id);
+}
+
+let invite: ReturnType<typeof readInvite> = null;
+/** Picks up an invitation link and removes the password from the address bar. */
+export function captureInvite(): void {
+  const found = readInvite(location.hash);
+  if (!found) return;
+  invite = found;
+  history.replaceState(null, '', location.pathname + location.search);
+  void acceptInvite();
+}
+async function acceptInvite(): Promise<void> {
+  const { session, tables } = get();
+  if (!invite || session !== 'open' || !tables) return;
+  const { table: id, password } = invite;
+  const t = tables.find((x) => x.id === id);
+  invite = null;
+  if (!t) { toast('That room is no longer open.', 'bad'); return; }
+  exitTable();
+  if (!t.room) { enterTable(id); return; }
+  try { await unlockRoom(t, password, 'watch', -1); } catch { set({ dialog: { kind: 'room', table: t, then: 'watch', seat: -1 } }); }
+}
+
 export function enterTable(id: number): void {
   if (get().tableId === id) return;
+  const t = get().tables?.find((x) => x.id === id);
+  if (needsPassword(t) && !get().mySeats.includes(id)) { set({ dialog: { kind: 'room', table: t, then: 'watch', seat: -1 } }); return; }
   clearTimeout(revealTimer); boardBusyUntil = 0;
   set({ tableId: id, table: null, hole: null, drawer: null, dialog: null, pre: null, sent: null, leaving: false, joining: false, revealed: -1 });
-  socket.subscribe(id);
+  socket.subscribe(id, roomSeed(t?.room));
 }
 export function exitTable(): void {
   if (get().tableId === null) return;
@@ -257,25 +307,29 @@ export function exitTable(): void {
   set({ tableId: null, table: null, hole: null, pre: null, sent: null, leaving: false, joining: false, dialog: null });
   refreshTables(true);
 }
-export async function createTable(p: CreateTableParams): Promise<void> {
+export async function createTable(p: CreateTableParams, password: string | null): Promise<void> {
   const before = new Set((get().tables ?? []).map((t) => t.id));
-  try { await send(payloads.createTable(p)); } catch (e) { throw new Error(explain(e)); }
+  const room = password === null ? null : await makeRoom(password);
+  try { await send(payloads.createTable({ ...p, room })); } catch (e) { throw new Error(explain(e)); }
   const me = get().vault?.address;
   const tables = await api.tables();
   set({ tables, dialog: null });
   const mine = tables.filter((t) => t.creator === me && !before.has(t.id)).sort((a, b) => b.id - a.id)[0];
-  toast('Your table is open.', 'good');
-  if (mine) enterTable(mine.id);
+  toast(room ? 'Your private room is open.' : 'Your table is open.', 'good');
+  if (!mine) return;
+  enterTable(mine.id);
+  if (room) set({ dialog: { kind: 'invite' } });
 }
 export const defaultBuyIn = (t: TableSummary, balance: bigint): bigint => clampBig(big(t.bigBlind) * 100n, big(t.minBuyIn), clampBig(balance, big(t.minBuyIn), big(t.maxBuyIn)));
 export async function join(tableId: number, seat: number, buyIn: bigint): Promise<void> {
   if (get().joining) return;
+  const room = roomSeed(get().tables?.find((t) => t.id === tableId)?.room ?? (get().table?.id === tableId ? get().table!.room : null));
   enterTable(tableId);
   set({ joining: true, dialog: null });
-  if (!(await attempt(payloads.joinTable(tableId, seat < 0 ? 255 : seat, buyIn)))) set({ joining: false });
+  if (!(await attempt(payloads.joinTable(tableId, seat < 0 ? 255 : seat, buyIn, room && signRoomJoin(room, chainId, tableId, myAddress()))))) set({ joining: false });
 }
 export function bestTable(tables: TableSummary[], balance: bigint): TableSummary | null {
-  const open = tables.filter((t) => t.seated < t.maxSeats && big(t.minBuyIn) <= balance);
+  const open = tables.filter((t) => !t.room && t.seated < t.maxSeats && big(t.minBuyIn) <= balance);
   // Company first, then the biggest game this balance can comfortably sit in.
   const fits = open.filter((t) => big(t.minBuyIn) * 4n <= balance);
   const by = (a: TableSummary, b: TableSummary) => Math.min(b.seated, 1) - Math.min(a.seated, 1) || Number(big(b.bigBlind) - big(a.bigBlind)) || b.seated - a.seated;
@@ -292,6 +346,13 @@ export async function leaveTable(): Promise<void> {
   if (id === null || get().leaving) return;
   set({ leaving: true, dialog: null });
   if (!(await attempt(payloads.leaveTable(id)))) set({ leaving: false });
+}
+/** Gives up my seat but keeps me at the table as a spectator. A live hand is played to its end first. */
+export async function standUp(): Promise<void> {
+  const { table, vault } = get();
+  const me = mySeatAt(table, vault?.address);
+  if (!table || !me) return;
+  if (inLiveHand(table, me)) await sitOut(true); else await attempt(payloads.leaveTable(table.id));
 }
 export const sitOut = (out: boolean): Promise<boolean> => attempt(payloads.sitOut(get().tableId!, out));
 export async function topUp(amount: bigint): Promise<void> {

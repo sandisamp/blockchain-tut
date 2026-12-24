@@ -17,7 +17,7 @@ func main() {
 	flag.StringVar(&c.HTTP, "http", ":8545", "listen address for HTTP and websocket")
 	flag.StringVar(&c.DataDir, "data", "./data", "data directory (chain, keys, dealer seed: keep it secret)")
 	flag.StringVar(&c.WebDir, "web", "web/dist", "directory of the built web client")
-	flag.StringVar(&c.ChainID, "chain-id", "p2pchip-1", "chain id for a new chain")
+	flag.StringVar(&c.ChainID, "chain-id", "p2pchip-2", "chain id for a new chain")
 	flag.IntVar(&c.Bots, "bots", 4, "number of house bots (0-12)")
 	flag.BoolVar(&c.BotsAlways, "bots-always", false, "let bots play even when nobody is seated or watching")
 	flag.StringVar(&c.Peer, "peer", "", "follower mode: URL of the node to verify and follow (serves no hole cards)")

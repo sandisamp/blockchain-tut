@@ -7,7 +7,8 @@ import { potTotal } from './betting';
 import { big, chips, clean, short, who } from './format';
 import { I } from './icons';
 import { getScene } from './sceneHost';
-import { handPlayer, set, useMySeat, useStore, wasVoided } from './store';
+import { openBuyIn } from './game';
+import { handPlayer, useMySeat, useStore, wasVoided } from './store';
 
 const TAG: Record<string, string> = { fold: 'Fold', check: 'Check', call: 'Call', bet: 'Bet', raise: 'Raise', sb: 'Small blind', bb: 'Big blind' };
 const monogram = (s: Seat): string => (clean(s.name, 16) || 'P').charAt(0).toUpperCase();
@@ -117,7 +118,7 @@ export function TableHud() {
       {t.seats.map((s, i) => (
         <div key={`s${i}`} className="pin" ref={(el) => { seats.current[i] = el; }}>
           {s ? (s.address !== me?.address && <Plate t={t} seat={s} revealed={revealed} />)
-            : !me && !joining && <button type="button" className="sit" aria-label={`Sit in seat ${i + 1}`} onClick={() => set({ dialog: { kind: 'buyin', table: t, seat: i } })}><I.plus />Sit</button>}
+            : !me && !joining && <button type="button" className="sit" aria-label={`Sit in seat ${i + 1}`} onClick={() => openBuyIn(t, i)}><I.plus />Sit</button>}
         </div>
       ))}
       {live && h.players.map((p) => big(p.streetBet) > 0n && (

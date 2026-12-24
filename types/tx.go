@@ -60,17 +60,26 @@ type Transfer struct {
 }
 type SetName struct{ Name string }
 type Faucet struct{}
+
+// Room makes a table private. Key is an Ed25519 public key derived from the password and Salt
+// in the creator's browser, so the password itself never reaches a node or the chain.
+type Room struct {
+	Key  crypto.PubKey `json:"key"`
+	Salt [16]byte      `json:"salt"`
+}
 type CreateTable struct {
 	Name                 string
 	SmallBlind, BigBlind uint64
 	MaxSeats             uint8
 	MinBuyIn, MaxBuyIn   uint64
 	TurnMs               uint32
+	Room                 *Room `json:",omitempty"` // nil = public
 }
 type JoinTable struct {
 	Table uint64
 	Seat  uint8
 	BuyIn uint64
+	Proof *crypto.Sig // private tables: room key signature over crypto.RoomJoinHash
 }
 type LeaveTable struct{ Table uint64 }
 type Action struct {
@@ -130,8 +139,25 @@ func (p *SetSitOut) encode(w *codec.Writer)  { w.U64(p.Table); w.Bool(p.Out) }
 func (p *SetSitOut) decode(r *codec.Reader)  { p.Table = r.U64(); p.Out = r.Bool() }
 func (p *TopUp) encode(w *codec.Writer)      { w.U64(p.Table); w.U64(p.Amount) }
 func (p *TopUp) decode(r *codec.Reader)      { p.Table = r.U64(); p.Amount = r.U64() }
-func (p *JoinTable) encode(w *codec.Writer)  { w.U64(p.Table); w.U8(p.Seat); w.U64(p.BuyIn) }
-func (p *JoinTable) decode(r *codec.Reader)  { p.Table = r.U64(); p.Seat = r.U8(); p.BuyIn = r.U64() }
+
+func (p *JoinTable) encode(w *codec.Writer) {
+	w.U64(p.Table)
+	w.U8(p.Seat)
+	w.U64(p.BuyIn)
+	w.Bool(p.Proof != nil)
+	if p.Proof != nil {
+		w.Raw(p.Proof[:])
+	}
+}
+func (p *JoinTable) decode(r *codec.Reader) {
+	p.Table = r.U64()
+	p.Seat = r.U8()
+	p.BuyIn = r.U64()
+	if r.Bool() {
+		p.Proof = new(crypto.Sig)
+		r.Fixed(p.Proof[:])
+	}
+}
 
 func (p *CreateTable) encode(w *codec.Writer) {
 	w.Str(p.Name)
@@ -141,6 +167,11 @@ func (p *CreateTable) encode(w *codec.Writer) {
 	w.U64(p.MinBuyIn)
 	w.U64(p.MaxBuyIn)
 	w.U32(p.TurnMs)
+	w.Bool(p.Room != nil)
+	if p.Room != nil {
+		w.Raw(p.Room.Key[:])
+		w.Raw(p.Room.Salt[:])
+	}
 }
 func (p *CreateTable) decode(r *codec.Reader) {
 	p.Name = r.Str(128)
@@ -150,6 +181,11 @@ func (p *CreateTable) decode(r *codec.Reader) {
 	p.MinBuyIn = r.U64()
 	p.MaxBuyIn = r.U64()
 	p.TurnMs = r.U32()
+	if r.Bool() {
+		p.Room = new(Room)
+		r.Fixed(p.Room.Key[:])
+		r.Fixed(p.Room.Salt[:])
+	}
 }
 func (p *Action) encode(w *codec.Writer) {
 	w.U64(p.Table)

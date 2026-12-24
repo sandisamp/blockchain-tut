@@ -85,18 +85,23 @@ export type TxTypeId = (typeof TxType)[keyof typeof TxType];
 export const ActionKind = { fold: 0, check: 1, call: 2, raise: 3 } as const;
 export type ActionName = keyof typeof ActionKind;
 
-export interface CreateTableParams { name: string; smallBlind: bigint; bigBlind: bigint; maxSeats: number; minBuyIn: bigint; maxBuyIn: bigint; turnMs: number }
+export interface CreateTableParams { name: string; smallBlind: bigint; bigBlind: bigint; maxSeats: number; minBuyIn: bigint; maxBuyIn: bigint; turnMs: number; room?: { key: string; salt: string } | null }
 export interface Payload { type: TxTypeId; data: Uint8Array }
 
 export const payloads = {
   transfer: (to: string, amount: bigint): Payload => ({ type: TxType.Transfer, data: new Writer().raw(decodeAddress(to)).u64(amount).done() }),
   setName: (name: string): Payload => ({ type: TxType.SetName, data: new Writer().str(name).done() }),
   faucet: (): Payload => ({ type: TxType.Faucet, data: new Uint8Array() }),
-  createTable: (p: CreateTableParams): Payload => ({
-    type: TxType.CreateTable,
-    data: new Writer().str(p.name).u64(p.smallBlind).u64(p.bigBlind).u8(p.maxSeats).u64(p.minBuyIn).u64(p.maxBuyIn).u32(p.turnMs).done(),
-  }),
-  joinTable: (id: number, seat: number, buyIn: bigint): Payload => ({ type: TxType.JoinTable, data: new Writer().u64(id).u8(seat).u64(buyIn).done() }),
+  createTable: (p: CreateTableParams): Payload => {
+    const w = new Writer().str(p.name).u64(p.smallBlind).u64(p.bigBlind).u8(p.maxSeats).u64(p.minBuyIn).u64(p.maxBuyIn).u32(p.turnMs).u8(p.room ? 1 : 0);
+    if (p.room) w.raw(fromHex(p.room.key)).raw(fromHex(p.room.salt));
+    return { type: TxType.CreateTable, data: w.done() };
+  },
+  joinTable: (id: number, seat: number, buyIn: bigint, proof: Uint8Array | null = null): Payload => {
+    const w = new Writer().u64(id).u8(seat).u64(buyIn).u8(proof ? 1 : 0);
+    if (proof) w.raw(proof);
+    return { type: TxType.JoinTable, data: w.done() };
+  },
   leaveTable: (id: number): Payload => ({ type: TxType.LeaveTable, data: new Writer().u64(id).done() }),
   action: (id: number, handNo: number, seq: number, kind: ActionName, amount: bigint): Payload => ({
     type: TxType.Action, data: new Writer().u64(id).u64(handNo).u32(seq).u8(ActionKind[kind]).u64(amount).done(),
@@ -117,6 +122,14 @@ export function signAuth(seed: Uint8Array, chainId: string, challengeHex: string
   const digest = tagged('p2pchip/auth/v1', new Writer().str(chainId).raw(fromHex(challengeHex)).done());
   return { pubkey: toHex(publicKey(seed)), sig: toHex(ed.sign(digest, seed)) };
 }
+
+// ---- private rooms ----
+/** Lets one address, and nobody else, sit down at one table. */
+export const signRoomJoin = (roomSeed: Uint8Array, chainId: string, tableId: number, address: string): Uint8Array =>
+  ed.sign(tagged('p2pchip/roomjoin/v1', new Writer().str(chainId).u64(tableId).raw(decodeAddress(address)).done()), roomSeed);
+/** Opens one table to one connection. */
+export const signRoomView = (roomSeed: Uint8Array, chainId: string, tableId: number, challengeHex: string): string =>
+  toHex(ed.sign(tagged('p2pchip/roomview/v1', new Writer().str(chainId).u64(tableId).raw(fromHex(challengeHex)).done()), roomSeed));
 
 // ---- card commitments ----
 export function cardCommitment(tableId: number, handNo: number, index: number, card: number, saltHex: string): string {

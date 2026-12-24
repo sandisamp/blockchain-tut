@@ -353,6 +353,10 @@ Each phase is usable and testable before the next one starts.
 | 8 | Networking hardening, relays, watchtower | Six machines play over the internet with random disconnects |
 | 9 | Public testnet, card cryptography in the browser client (WASM) | External security review complete |
 
+**TODO before production: no bots.** Bots stay for now because they make testing easy. A chain with real
+value must be player against player only: ship with `-bots 0` as the default, no bot accounts or bot
+funds in the genesis block, and the bot code left out of the production build.
+
 Phase 3 comes early on purpose: it proves the money logic before any cryptography, and its
 on-chain move path becomes the dispute path in phase 6. Until phase 7 a **local stand-in**
 plays the committee, so those builds are for development only.
