@@ -1,14 +1,16 @@
 // Everything pinned to the 3D table. Positions are written straight to the DOM each frame.
-import { memo, useRef } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { ScreenAnchor, Seat, Table } from '../types';
 import { chainNow } from '../net/clock';
+import { BOARD_GAP, currentPhone, usePhone } from '../phone';
+import { RANK_CHARS, cardName, rankOf, suitOf } from './cards';
 import { MiniCard, useFrame } from './common';
 import { potTotal } from './betting';
 import { big, chips, clean, short, who } from './format';
-import { I } from './icons';
+import { I, SuitIcon } from './icons';
 import { getScene } from './sceneHost';
 import { openBuyIn } from './game';
-import { handPlayer, useMySeat, useStore, wasVoided } from './store';
+import { get, handPlayer, myHole, useMySeat, useStore, wasVoided } from './store';
 
 const TAG: Record<string, string> = { fold: 'Fold', check: 'Check', call: 'Call', bet: 'Bet', raise: 'Raise', sb: 'Small blind', bb: 'Big blind' };
 const monogram = (s: Seat): string => (clean(s.name, 16) || 'P').charAt(0).toUpperCase();
@@ -53,7 +55,9 @@ export function Medallion({ letter, timing, table, dealer }: { letter: string; t
   );
 }
 
-const Plate = memo(function Plate({ t, seat, revealed }: { t: Table; seat: Seat; revealed: boolean }) {
+const SHORT_TAG: Record<string, string> = { ...TAG, sb: 'Small', bb: 'Big' };
+
+const Plate = memo(function Plate({ t, seat, revealed, phone }: { t: Table; seat: Seat; revealed: boolean; phone: boolean }) {
   const h = t.hand;
   const p = handPlayer(t, seat);
   const done = h?.phase === 'complete';
@@ -61,14 +65,16 @@ const Plate = memo(function Plate({ t, seat, revealed }: { t: Table; seat: Seat;
   const won = revealed && p ? (h?.payouts ?? []).filter((x) => x.seat === seat.seat).reduce((s, x) => s + big(x.amount), 0n) : 0n;
   const out = seat.sittingOut || !p;
   const allIn = !!p?.allIn && !done;
-  const tag = won > 0n ? `+${chips(won)}` : p?.folded ? 'Fold' : seat.leaving ? 'Leaving' : seat.sittingOut ? 'Sitting out' : !done && p?.lastAction && !acting ? TAG[p.lastAction.kind] : null;
+  const tag = won > 0n ? `+${chips(won)}` : p?.folded ? 'Fold' : seat.leaving ? 'Leaving' : seat.sittingOut ? 'Sitting out' : !done && p?.lastAction && !acting ? (phone ? `${SHORT_TAG[p.lastAction.kind]}${big(p.lastAction.amount) > 0n ? ` ${short(p.lastAction.amount)}` : ''}` : TAG[p.lastAction.kind]) : null;
+  const cards = phone ? h?.shown[String(seat.seat)] : undefined; // too small to read on the table
   const name = who(seat.name, seat.address);
   return (
-    <div className={`plate ${acting ? 'acting' : ''} ${p?.folded || out ? 'faded' : ''} ${won > 0n ? 'won' : ''}`} role="group" aria-label={`${name}, ${chips(stackOf(t, seat, revealed))}${acting ? ', to act' : ''}${tag ? `, ${tag}` : ''}`}>
+    <div className={`plate ${acting ? 'acting' : ''} ${p?.folded || out ? 'faded' : ''} ${won > 0n ? 'won' : ''} ${cards ? 'showing' : ''}`} role="group" aria-label={`${name}, ${chips(stackOf(t, seat, revealed))}${acting ? ', to act' : ''}${tag ? `, ${tag}` : ''}`}>
       <Medallion letter={monogram(seat)} timing={acting} table={t} dealer={h?.button === seat.seat} />
       <span className="plate-text">
         <span className="plate-name"><span>{name}</span>{seat.isBot && <em>Bot</em>}</span>
         <span className="plate-stack num">{allIn ? <b className="allin">All in</b> : short(stackOf(t, seat, revealed))}</span>
+        {cards && <span className="plate-cards">{cards.map((c) => <MiniCard key={c} card={c} />)}</span>}
       </span>
       {tag && <span className={`tag ${won > 0n ? 'win' : p?.lastAction?.kind ?? ''} ${p?.folded ? 'fold' : ''}`} key={tag}>{tag}</span>}
     </div>
@@ -92,10 +98,20 @@ export function TableHud() {
   const joining = useStore((s) => s.joining);
   const revealed = useStore((s) => !!s.table?.hand && s.revealed === s.table.hand.handNo);
   const me = useMySeat();
+  const phone = !!usePhone(null);
   const seats = useRef<(HTMLDivElement | null)[]>([]), bets = useRef<(HTMLDivElement | null)[]>([]), pot = useRef<HTMLDivElement>(null);
   useFrame(() => {
     const scene = getScene();
     if (!scene) return;
+    const ph = t && currentPhone(get().sceneMode ?? '2d');
+    if (ph) {
+      const spot = (p: { x: number; y: number }): ScreenAnchor => ({ ...p, visible: true, scale: 1 });
+      const n = t.maxSeats, mine = me?.seat ?? -1;
+      seats.current.forEach((el, i) => el && place(el, spot(ph.seat((((i - Math.max(0, mine)) % n) + n) % n, n)), false));
+      bets.current.forEach((el, i) => el && place(el, { ...spot(ph.myBet), visible: i === mine }, false)); // the others' bets are on their plates
+      place(pot.current, spot(ph.pot), false);
+      return;
+    }
     seats.current.forEach((el, i) => el && place(el, scene.seatAnchor(i), true, { x: 98, top: 84, bottom: 170 }));
     const mid = scene.potAnchor();
     let crowded = false;
@@ -117,7 +133,7 @@ export function TableHud() {
     <div className="pins">
       {t.seats.map((s, i) => (
         <div key={`s${i}`} className="pin" ref={(el) => { seats.current[i] = el; }}>
-          {s ? (s.address !== me?.address && <Plate t={t} seat={s} revealed={revealed} />)
+          {s ? (s.address !== me?.address && <Plate t={t} seat={s} revealed={revealed} phone={phone} />)
             : !me && !joining && <button type="button" className="sit" aria-label={`Sit in seat ${i + 1}`} onClick={() => openBuyIn(t, i)}><I.plus />Sit</button>}
         </div>
       ))}
@@ -135,13 +151,35 @@ export function TableHud() {
   );
 }
 
+const BigCard = ({ card, w, dim }: { card: number; w: number; dim?: boolean }) => (
+  <span className={`big-card ${suitOf(card) === 1 || suitOf(card) === 2 ? 'red' : ''} ${dim ? 'dim' : ''}`} style={{ width: w, height: w * 1.4, fontSize: w }} role="img" aria-label={cardName(card)}><b>{RANK_CHARS[rankOf(card)]}</b><SuitIcon suit={suitOf(card)} /></span>
+);
+/** On a phone the cards on the 3D table are too small to read, so they are repeated large. */
+export function PhoneCards() {
+  const mode = useStore((s) => s.sceneMode), t = useStore((s) => s.table), hole = useStore(myHole), me = useMySeat();
+  const ph = usePhone(mode), h = t?.hand;
+  const [seen, setSeen] = useState({ hand: -1, n: 0 }); // wait for the cards to land on the table
+  const n = h?.board.length ?? 0, hand = h?.handNo ?? -1;
+  useEffect(() => { const timer = setTimeout(() => setSeen({ hand, n }), n ? 700 : 0); return () => clearTimeout(timer); }, [hand, n]);
+  if (!ph || mode !== '3d' || !h) return null;
+  const board = seen.hand === hand ? h.board.slice(0, seen.n) : [], mine = hole?.cards ?? null, folded = !!(me && handPlayer(t, me)?.folded);
+  return (
+    <div className="phone-cards">
+      <div style={{ left: ph.board.x, top: ph.board.y, gap: BOARD_GAP }} role="group" aria-label="Board">
+        {Array.from({ length: 5 }, (_, i) => (board[i] === undefined ? <span key={`e${i}`} className="big-card empty" style={{ width: ph.board.w, height: ph.board.w * 1.4 }} /> : <BigCard key={board[i]} card={board[i]!} w={ph.board.w} />))}
+      </div>
+      {mine && <div style={{ left: ph.hole.x, top: ph.hole.y, gap: 4 }} role="group" aria-label="Your cards">{mine.map((c) => <BigCard key={c} card={c} w={ph.hole.w} dim={folded} />)}</div>}
+    </div>
+  );
+}
+
 export function Banner() {
   const t = useStore((s) => s.table);
   const revealed = useStore((s) => s.revealed);
   const me = useMySeat();
   const pin = useRef<HTMLDivElement>(null);
   // Takes the pot label's place above the board: the chips it announces were just there.
-  useFrame(() => { const scene = getScene(); if (scene) place(pin.current, scene.potAnchor(), false); });
+  useFrame(() => { const scene = getScene(); if (!scene) return; const ph = currentPhone(get().sceneMode ?? '2d'); place(pin.current, ph ? { ...ph.banner, visible: true, scale: 1 } : scene.potAnchor(), false); });
   const h = t?.hand;
   if (!t || !h || h.phase !== 'complete' || revealed !== h.handNo) return null;
   if (wasVoided(h)) return <div className="pin banner-pin" ref={pin}><div className="banner"><p className="banner-main">Hand cancelled</p><p className="banner-hand">All bets were returned</p></div></div>;

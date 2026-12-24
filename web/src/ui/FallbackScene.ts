@@ -1,5 +1,6 @@
 // A flat table on a 2D canvas: keeps the game playable without WebGL 2 (?scene=2d forces it).
 import type { CreateScene, PokerScene, SceneSnapshot, ScreenAnchor, Table } from '../types';
+import { BOARD_GAP, currentPhone, PLATE_W, type PhoneLayout } from '../phone';
 import { RANK_CHARS, rankOf, suitOf } from './cards';
 import { big } from './format';
 
@@ -26,13 +27,16 @@ export const createFallbackScene: CreateScene = (canvas, opts) => {
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const emit = (e: Sound) => sounds.forEach((f) => f(e));
 
-  const cx = () => (snap.table ? W / 2 : W * 0.72); // the lobby panel sits on the left
-  const cy = () => H * 0.43;
-  const rx = () => Math.min(W * 0.36, H * 0.66);
-  const ry = () => Math.min(H * 0.235, rx() * 0.48);
-  const cardW = () => Math.max(44, Math.min(H * 0.074, 78));
+  let phone: PhoneLayout | null = null;
+  const tall = () => phone?.mode === 'portrait';
+  const cx = () => (snap.table ? phone?.table.x ?? W / 2 : tall() ? W / 2 : W * 0.72); // the lobby panel sits on the left
+  const cy = () => (snap.table && phone ? phone.table.y : tall() ? H * 0.8 : H * 0.43);
+  const rx = () => (snap.table && phone ? phone.table.rx : Math.min(W * (tall() ? 0.5 : 0.36), H * 0.66));
+  const ry = () => (snap.table && phone ? phone.table.ry : Math.min(H * 0.235, rx() * 0.48));
+  const cardW = () => phone?.board.w ?? Math.max(44, Math.min(H * 0.074, 78));
 
   const count = () => snap.table?.maxSeats ?? 6;
+  const slotOf = (seat: number) => (((seat - Math.max(0, snap.mySeat)) % count()) + count()) % count();
   /** Angle on screen: my seat (or seat 0) at the bottom, the others clockwise. */
   const angle = (seat: number) => Math.PI / 2 + ((seat - Math.max(0, snap.mySeat)) / count()) * Math.PI * 2;
   /** Bets at the far side sit closer to the rail, clear of the pot label. */
@@ -43,6 +47,7 @@ export const createFallbackScene: CreateScene = (canvas, opts) => {
   function resize(): void {
     dpr = quality === 'low' ? 1 : Math.min(devicePixelRatio || 1, 2);
     W = canvas.clientWidth || innerWidth; H = canvas.clientHeight || innerHeight;
+    phone = currentPhone('2d');
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     dirty = true;
   }
@@ -73,9 +78,16 @@ export const createFallbackScene: CreateScene = (canvas, opts) => {
       const red = suitOf(face) === 1 || suitOf(face) === 2;
       g.fillStyle = red ? '#a8241c' : '#17181b';
       g.textAlign = 'center'; g.textBaseline = 'middle';
+      const glyph = (size: number, gx: number, gy: number) => { g.save(); g.translate(gx - size / 2, gy - size / 2); g.scale(size / 24, size / 24); g.fill(suits[suitOf(face)]!); g.restore(); };
+      if (phone) { // one big rank and one big suit: readable at arm's length
+        const ten = rankOf(face) === 8;
+        g.font = `640 ${w * (ten ? 0.6 : 0.68)}px "Fraunces Variable", Georgia, serif`;
+        g.fillText(RANK_CHARS[rankOf(face)]!, -w * (ten ? 0.13 : 0.2), -h * 0.23, w * 0.68);
+        glyph(w * 0.62, w * 0.13, h * 0.22);
+        g.restore(); return;
+      }
       g.font = `600 ${w * 0.34}px "Fraunces Variable", Georgia, serif`;
       g.fillText(RANK_CHARS[rankOf(face)]!, -w * (rankOf(face) === 8 ? 0.23 : 0.27), -h * 0.34, w * 0.42);
-      const glyph = (size: number, gx: number, gy: number) => { g.save(); g.translate(gx - size / 2, gy - size / 2); g.scale(size / 24, size / 24); g.fill(suits[suitOf(face)]!); g.restore(); };
       glyph(w * 0.24, -w * 0.27, -h * 0.14);
       glyph(w * 0.56, w * 0.1, h * 0.14);
     }
@@ -106,8 +118,14 @@ export const createFallbackScene: CreateScene = (canvas, opts) => {
     bg.addColorStop(0, '#2a2119'); bg.addColorStop(0.55, '#120e0b'); bg.addColorStop(1, '#070605');
     g.fillStyle = bg; g.fillRect(0, 0, W, H);
 
-    const X = cx(), Y = cy(), RX = rx(), RY = ry();
-    const ring = (kx: number, ky: number, fill: string | CanvasGradient, dy = 0) => { g.fillStyle = fill; g.beginPath(); g.ellipse(X, Y + dy, RX * kx, RY * ky, 0, 0, 7); g.fill(); };
+    const t = snap.table, X = cx(), Y = cy(), RX = rx(), RY = ry();
+    // On a phone the table is a rounded rectangle: an oval that narrow would leave no room for the board.
+    const shape = (kx: number, ky: number, dy = 0) => {
+      g.beginPath();
+      if (t && phone) { const m = (kx - 1) * (kx < 1 ? 90 : 170), a = RX + m, b = RY + m; g.roundRect(X - a, Y + dy - b, a * 2, b * 2, Math.min(a, b) * 0.82); }
+      else g.ellipse(X, Y + dy, RX * kx, RY * ky, 0, 0, 7);
+    };
+    const ring = (kx: number, ky: number, fill: string | CanvasGradient, dy = 0) => { g.fillStyle = fill; shape(kx, ky, dy); g.fill(); };
     g.save(); g.shadowColor = 'rgba(0,0,0,.8)'; g.shadowBlur = 70 * dpr; g.shadowOffsetY = 30 * dpr;
     ring(1.13, 1.2, '#1c1410', 10); g.restore();
     const rail = g.createLinearGradient(0, Y - RY * 1.2, 0, Y + RY * 1.2);
@@ -116,17 +134,22 @@ export const createFallbackScene: CreateScene = (canvas, opts) => {
     const felt = g.createRadialGradient(X, Y - RY * 0.45, 0, X, Y, RX);
     felt.addColorStop(0, '#2f6b55'); felt.addColorStop(0.6, '#1c4a3b'); felt.addColorStop(1, '#0f2b23');
     ring(1.015, 1.02, felt);
-    g.strokeStyle = 'rgba(226,196,140,.2)'; g.lineWidth = 1.5; g.beginPath(); g.ellipse(X, Y, RX * 0.76, RY * 0.72, 0, 0, 7); g.stroke();
+    g.strokeStyle = 'rgba(226,196,140,.2)'; g.lineWidth = 1.5; shape(0.76, 0.72); g.stroke();
 
-    const t = snap.table;
     const live = new Set<string>();
     const put = (id: string, ...a: [number, number, number, number | null, number?, boolean?]) => { live.add(id); card(id, a[0], a[1], a[2], a[3], a[4] ?? 0, a[5] ?? false, now); };
     if (t?.hand) {
       const h = t.hand, w = cardW(), bb = big(t.bigBlind);
-      h.board.forEach((c, i) => put(`b${h.handNo}:${i}`, X + (i - 2) * (w + 8), Y - RY * 0.12, w, c));
+      h.board.forEach((c, i) => put(`b${h.handNo}:${i}`, phone ? phone.board.x + (i - 2) * (w + BOARD_GAP) : X + (i - 2) * (w + 8), phone ? phone.board.y : Y - RY * 0.12, w, c));
       const middle = h.phase === 'complete' ? 0n : h.players.reduce((s, p) => s + big(p.committed) - big(p.streetBet), 0n);
-      chipStack(X + w * 3.5, Y - RY * 0.02, middle, bb);
+      if (phone) chipStack(phone.pot.x - 66, phone.pot.y + 2, middle, bb); else chipStack(X + w * 3.5, Y - RY * 0.02, middle, bb);
       for (const p of h.players) {
+        if (phone) { // bets and shown cards are written on the name plates; here only the card backs
+          if (p.seat === snap.mySeat || p.folded || h.shown[String(p.seat)]) continue;
+          const s = 23, a = phone.seat(slotOf(p.seat), t.maxSeats);
+          for (const i of [0, 1] as const) put(`h${h.handNo}:${p.seat}:${i}`, a.x + a.inward * (PLATE_W / 2 + 5 + (a.inward > 0 ? i : 1 - i) * 9), a.y, s, null, (i - 0.5) * 0.14);
+          continue;
+        }
         const [bx, by] = betAt(p.seat);
         chipStack(bx, by, big(p.streetBet), bb);
         if (p.seat === snap.mySeat) continue;
@@ -135,14 +158,16 @@ export const createFallbackScene: CreateScene = (canvas, opts) => {
         const [x, y] = at(p.seat, Math.sin(angle(p.seat)) < -0.8 ? 0.94 : 0.86), s = shown ? w * 0.8 : w * 0.56;
         for (const i of [0, 1] as const) put(`${shown ? 's' : 'h'}${h.handNo}:${p.seat}:${i}`, x + (i - 0.5) * s * 0.82, y, s, shown ? shown[i]! : null, (i - 0.5) * 0.1);
       }
+      if (!phone) {
       const r = Math.max(9, H * 0.013), da = angle(h.button) + 0.3;
       const [dx, dy] = [X + Math.cos(da) * RX * 0.72 - r * 3.4, Y + Math.sin(da) * RY * 0.72];
       g.fillStyle = '#efe6d3'; g.beginPath(); g.arc(dx + r * 3.4, dy, r, 0, 7); g.fill();
       g.fillStyle = '#2a1d10'; g.font = `600 ${r * 1.15}px "Fraunces Variable", serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('D', dx + r * 3.4, dy + 1);
+      }
       const me = h.players.find((p) => p.seat === snap.mySeat);
       if (me && snap.hole) {
-        const s = w * (peeking ? 1.55 : 1.3), y = H - 142 - s * 0.72;
-        for (const i of [0, 1] as const) put(`m${h.handNo}:${i}`, X + (i - 0.5) * s * 0.94, y, s, snap.hole[i]!, (i - 0.5) * 0.09, me.folded);
+        const s = phone ? phone.hole.w : w * (peeking ? 1.55 : 1.3), y = phone ? phone.hole.y : H - 142 - s * 0.72, mid = phone ? phone.hole.x : X;
+        for (const i of [0, 1] as const) put(`m${h.handNo}:${i}`, mid + (i - 0.5) * s * (phone ? 1.02 : 0.94), y, s, snap.hole[i]!, (i - 0.5) * (phone ? 0.04 : 0.09), me.folded);
       }
     }
     for (const k of anims.keys()) if (!live.has(k)) anims.delete(k);

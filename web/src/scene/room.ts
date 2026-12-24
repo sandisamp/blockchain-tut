@@ -135,7 +135,7 @@ export function buildRoom(m: Mats, hi: boolean): Room {
   { const bg = lathe([[.0001, 0], [.036, 0], [.038, .01], [.038, .15], [.030, .18], [.012, .205], [.011, .26], [.014, .262], [.014, .28], [.0001, .28]], 24), n = 36, b = new THREE.InstancedMesh(bg, P({ roughness: .07, metalness: .35, envMapIntensity: 1.8 }), n); for (let k = 0; k < n; k++) { const row = Math.floor(k / 9); o.position.set(X - .19, F + [.514, .874, 1.234, 1.594][row], -2.46 + (k % 9) * .128 + R() * .02); o.scale.set(.9 + R() * .3, .8 + R() * .25, .9 + R() * .3); o.rotation.set(0, R() * 6, 0); o.updateMatrix(); b.setMatrixAt(k, o.matrix); b.setColorAt(k, col.set(['#4a1f04', '#081c10', '#6b3808', '#8a7a55', '#200802', '#080f1e'][Math.floor(R() * 6)])); } b.frustumCulled = false; g.add(b); }
 
   // pendant: spun brass dome with an opal diffuser. This is the light you see in every reflection.
-  const opal = new THREE.MeshBasicMaterial({ color: new THREE.Color(11, 8.6, 5.9) }), pend = new THREE.Group(); g.add(pend);
+  const opal = new THREE.MeshBasicMaterial({ color: new THREE.Color(11, 8.6, 5.9) }), pend = new THREE.Group(); pend.name = 'pendant'; g.add(pend);
   { const dome = lathe([[.012, .30], [.03, .27], [.10, .235], [.20, .16], [.262, .05], [.27, 0], [.264, 0], [.255, .05], [.19, .15], [.0001, .225]], 72); const k = new THREE.Mesh(dome, brass); const d = new THREE.Mesh(new THREE.CircleGeometry(.25, 64).rotateX(Math.PI / 2).translate(0, .02, 0), opal); const rod = new THREE.Mesh(new THREE.CylinderGeometry(.007, .007, TOP - LAMP.y - .28), brass); rod.position.y = (TOP - LAMP.y + .28) / 2; pend.add(k, d, rod); pend.position.set(LAMP.x, LAMP.y, LAMP.z); }
 
   // chairs

@@ -16,6 +16,8 @@ export const I = {
   mute: () => <Icon><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500ZM16 10l4.500 4.500M20.500 10 16 14.500" /></Icon>,
   copy: () => <Icon size={16}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M15 6V5.500A1.500 1.500 0 0 0 13.500 4h-8A1.500 1.500 0 0 0 4 5.500v8A1.500 1.500 0 0 0 5.500 15H6" /></Icon>,
   check: () => <Icon size={16}><path d="m5 12.500 4.500 4.500L19 7.500" /></Icon>,
+  menu: () => <Icon size={22}><path d="M4 7h16M4 12h16M4 17h16" /></Icon>,
+  user: () => <Icon><circle cx="12" cy="8" r="3.800" /><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6" /></Icon>,
   lock: () => <Icon size={15}><rect x="5.500" y="11" width="13" height="9" rx="2" /><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3" /></Icon>,
   plus: () => <Icon size={16}><path d="M12 5v14M5 12h14" /></Icon>,
   eye: () => <Icon><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12Z" /><circle cx="12" cy="12" r="2.800" /></Icon>,

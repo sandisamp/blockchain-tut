@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import type { CreateScene, PokerScene, Quality, SceneSnapshot, ScreenAnchor } from '../types';
 import { Baker } from './bake';
-import { driftView, frameSeat, type Framing } from './camera';
+import { driftView, frameRegion, frameSeat, type Framing } from './camera';
+import { currentPhone } from '../phone';
 import { loadCardFont } from './cardart';
 import { toView, type View } from './diff';
 import { Director, type Sound } from './director';
@@ -19,7 +20,7 @@ const LIGHT_R = .19;
 
 interface World {
   tier: Tier; scene: THREE.Scene; cam: THREE.PerspectiveCamera; key: THREE.SpotLight; cue: THREE.SpotLight; post: Pipeline;
-  dir: Director; deck: Deck; dispose(): void;
+  dir: Director; deck: Deck; pendant?: THREE.Object3D; dispose(): void;
 }
 const times: [string, number][] = [];
 const pause = () => new Promise<void>((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
@@ -63,7 +64,7 @@ async function buildWorld(renderer: THREE.WebGLRenderer, tier: Tier, size: { w: 
   const compiled = renderer.compileAsync(scene, cam).catch(() => undefined); renderer.setRenderTarget(null); await compiled; linear.dispose(); await tick();
   times.push(['done', performance.now()]);
   return {
-    tier, scene, cam, key, cue, post, dir, deck,
+    tier, scene, cam, key, cue, post, dir, deck, pendant: room.group.getObjectByName('pendant'),
     dispose() {
       post.dispose(); chips.dispose(); deck.dispose(); table.dispose(); room.dispose(); baker.dispose(); env.dispose(); key.shadow.dispose();
       const seen = new Set<THREE.Material>(); scene.traverse((o) => { (o as THREE.Mesh).geometry?.dispose(); const m = (o as THREE.Mesh).material; if (m) for (const k of Array.isArray(m) ? m : [m]) seen.add(k); }); for (const m of seen) { for (const v of Object.values(m)) if (v instanceof THREE.Texture) v.dispose(); m.dispose(); }
@@ -89,7 +90,7 @@ export const createScene = ((canvas: HTMLCanvasElement, opts: { quality?: Qualit
   const progressCbs = new Set<(f: number) => void>(), frameCbs = new Set<() => void>(), soundCbs = new Set<(e: Sound) => void>();
   let world: World | null = null, building = 0, disposed = false, lost = false, snapshot: SceneSnapshot = { table: null, mySeat: -1, hole: null }, view: View | null = null;
   let cssW = 1, cssH = 1, scaleIdx = 0, raf = 0, last = 0, frame = 0, rest = 0, dirty = true, clock = dbg.time ?? 0, ms = 14, slow = 0, cueLevel = 0, cueSeat = -1;
-  const mouse = { x: 0, y: 0, sx: 0, sy: 0 }, vp = new THREE.Matrix4(), cur: Framing = { pos: new THREE.Vector3(0, .9, 1.6), look: new THREE.Vector3(), fov: 41, shift: 0 }; let framed = false;
+  const mouse = { x: 0, y: 0, sx: 0, sy: 0 }, vp = new THREE.Matrix4(), cur: Framing = { pos: new THREE.Vector3(0, .9, 1.6), look: new THREE.Vector3(), fov: 41, shift: 0, shiftX: 0 }; let framed = false;
   const settledCbs = new Set<() => void>();
   const emit = (s: Sound) => { if (!document.hidden) for (const c of soundCbs) c(s); };
   let ok!: () => void, bad!: (e: unknown) => void; const ready = new Promise<void>((a, b) => { ok = a; bad = b; }); ready.catch(() => undefined);
@@ -112,22 +113,23 @@ export const createScene = ((canvas: HTMLCanvasElement, opts: { quality?: Qualit
     return view ? frameSeatCached() : driftView(clock, cssW / cssH);
   };
   let fk = '', fv: Framing | null = null;
-  const frameSeatCached = () => { const k = `${cssW}x${cssH}:${view!.max}:${view!.mySeat >= 0}`; if (k !== fk) { fk = k; fv = frameSeat(cssW, cssH, view!.max, view!.mySeat >= 0); } return fv!; };
+  const frameSeatCached = () => { const k = `${cssW}x${cssH}:${view!.max}:${view!.mySeat >= 0}`; if (k !== fk) { fk = k; const ph = currentPhone('3d'); fv = ph ? frameRegion(cssW, cssH, ph.region) : frameSeat(cssW, cssH, view!.max, view!.mySeat >= 0); } return fv!; };
 
   function moveCamera(dt: number): boolean {
     const w = world!, calm = reduced.matches || !!dbg.view, tgt = target(); let moved = false;
     if (!view && !calm && dbg.time === undefined) { clock += Math.min(dt, .1); moved = true; }
     const px = calm ? 0 : mouse.x, py = calm ? 0 : mouse.y, e = 1 - Math.exp(-dt * 5.5);
     const dx = px - mouse.sx, dy = py - mouse.sy; if (Math.abs(dx) + Math.abs(dy) > .0025) { mouse.sx += dx * e; mouse.sy += dy * e; moved = true; }
-    if (!framed) { cur.pos.copy(tgt.pos); cur.look.copy(tgt.look); cur.fov = tgt.fov; cur.shift = tgt.shift; framed = true; moved = true; w.post.reset(); }
-    else { const d = cur.pos.distanceTo(tgt.pos) + cur.look.distanceTo(tgt.look) + Math.abs(cur.shift - tgt.shift); if (d > .0008) { const q = reduced.matches ? 1 : 1 - Math.exp(-dt * 2.4); cur.pos.lerp(tgt.pos, q); cur.look.lerp(tgt.look, q); cur.fov += (tgt.fov - cur.fov) * q; cur.shift += (tgt.shift - cur.shift) * q; moved = true; } }
+    if (!framed) { cur.pos.copy(tgt.pos); cur.look.copy(tgt.look); cur.fov = tgt.fov; cur.shift = tgt.shift; cur.shiftX = tgt.shiftX ?? 0; framed = true; moved = true; w.post.reset(); }
+    else { const d = cur.pos.distanceTo(tgt.pos) + cur.look.distanceTo(tgt.look) + Math.abs(cur.shift - tgt.shift) + Math.abs(cur.shiftX! - (tgt.shiftX ?? 0)); if (d > .0008) { const q = reduced.matches ? 1 : 1 - Math.exp(-dt * 2.4); cur.pos.lerp(tgt.pos, q); cur.look.lerp(tgt.look, q); cur.fov += (tgt.fov - cur.fov) * q; cur.shift += (tgt.shift - cur.shift) * q; cur.shiftX! += ((tgt.shiftX ?? 0) - cur.shiftX!) * q; moved = true; } }
     if (!moved && !dirty) return false;
+    if (w.pendant) w.pendant.visible = !(view && cssW < cssH && currentPhone('3d')); // it would hang between the upright phone view and the table
     const c = w.cam, k = view ? 1 : .5; c.position.copy(cur.pos); c.position.x += mouse.sx * .075 * k; c.position.y -= mouse.sy * .045 * k; c.fov = cur.fov; c.aspect = cssW / cssH; c.lookAt(cur.look.x + mouse.sx * .018 * k, cur.look.y, cur.look.z);
     c.updateMatrixWorld(); return moved;
   }
   /** Projection with vertical lens shift, sub-pixel jitter and, at rest, an offset on the lens. */
   function project(jx: number, jy: number, lx: number, ly: number, focus: number) {
-    const c = world!.cam; c.updateProjectionMatrix(); const m = c.projectionMatrix.elements; m[9] -= cur.shift; m[8] += jx; m[9] += jy;
+    const c = world!.cam; c.updateProjectionMatrix(); const m = c.projectionMatrix.elements; m[9] -= cur.shift; m[8] += jx - (cur.shiftX ?? 0); m[9] += jy;
     if (lx || ly) { m[8] += -lx / focus * m[0]; m[9] += -ly / focus * m[5]; m[12] = -lx * m[0]; m[13] = -ly * m[5]; } // off-axis, focal plane fixed
     c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
   }
@@ -186,7 +188,7 @@ export const createScene = ((canvas: HTMLCanvasElement, opts: { quality?: Qualit
     onSound(cb) { soundCbs.add(cb); },
     peek(on) { world?.dir.peek(on); },
     setQuality(q) { if (q === quality) return; quality = q; scaleIdx = 0; void rebuild(); }, getQuality: () => quality,
-    resize() { measure(); fk = ''; applySize(); },
+    resize() { const was = cssW / cssH; measure(); fk = ''; if (Math.abs(cssW / cssH - was) > .3) framed = false; applySize(); },
     dispose() { disposed = true; building++; cancelAnimationFrame(raf); removeEventListener('pointermove', onMove); document.removeEventListener('visibilitychange', onHidden); canvas.removeEventListener('webglcontextlost', onLost); canvas.removeEventListener('webglcontextrestored', onRestored); world?.dispose(); world = null; frameCbs.clear(); progressCbs.clear(); soundCbs.clear(); renderer.dispose(); },
   };
   addEventListener('pointermove', onMove, { passive: true }); document.addEventListener('visibilitychange', onHidden); canvas.addEventListener('webglcontextlost', onLost); canvas.addEventListener('webglcontextrestored', onRestored);

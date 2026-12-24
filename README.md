@@ -25,6 +25,8 @@ bots keep the tables busy. Open a second browser profile to play against yoursel
 - `./bin/node -http :8546 -data ./data2 -peer http://localhost:8545` runs a second node that re-verifies every block.
 - **2D or 3D**: the button at the top right switches at any time, even while 3D is loading. Without a graphics card
   the game starts in 2D.
+- **Phones**: upright and sideways each have their own layout. History, settings, account and "Stand up" are in the
+  menu at the top right.
 - **Watch** any table with the eye button in the lobby.
 - **Private rooms**: "Open a table", then "Private room". Share the link or the password. Bets and results are still
   on the public chain; the password decides who can sit down and watch.

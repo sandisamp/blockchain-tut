@@ -241,8 +241,8 @@ async function run() {
   await page.locator('.me-stack').waitFor({ timeout: 15_000 });
   check(true, 'opened a private room and sat down');
 
-  // A guest in another browser: first without the password, then with the link.
-  const guestCtx = await browser.newContext({ viewport: page.viewportSize() }); const guest = await guestCtx.newPage();
+  // A guest on a phone: first without the password, then with the link.
+  const guestCtx = await browser.newContext({ viewport: { width: 390, height: 664 }, isMobile: true, hasTouch: true }); const guest = await guestCtx.newPage();
   guest.on('pageerror', (e) => problems.push(`guest page error: ${e.message}`));
   const posted = []; guest.on('request', (r) => posted.push(r.url() + (r.postData() ?? '')));
   guest.on('websocket', (ws) => ws.on('framesent', (f) => posted.push(String(f.payload))));
@@ -265,7 +265,13 @@ async function run() {
   await Promise.all([page, guest].map((p) => p.locator('.me-hand:not(.dimmer), .dock.turn').first().waitFor({ timeout: 30_000 })));
   await shot('22-private-game');
   check(!posted.some((x) => /friday/i.test(decodeURIComponent(x.replaceAll('%', '%25'))) || x.includes('friday')), 'two people play in the private room; the password was never sent');
-  await btn('Stand up', guest).click();
+  for (const [w, h] of [[390, 664], [750, 342], [390, 664]]) { // turn the phone in the middle of the hand
+    await guest.setViewportSize({ width: w, height: h }); await guest.waitForTimeout(500);
+    if (out) await guest.screenshot({ path: join(out, `23-phone-${w}.png`) });
+    const cut = await guest.evaluate(() => [...document.querySelectorAll('.topbar button, .dock, .dock button, .plate, .pot')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < 0 || r.top < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1); }).map((e) => e.className));
+    check(cut.length === 0, `phone at ${w}x${h}: everything is on the screen ${cut}`);
+  }
+  await btn('Menu', guest).tap(); await btn('Stand up', guest).tap();
   await guestCtx.close();
   if (problems.length) throw new Error(problems.join('\n'));
 }

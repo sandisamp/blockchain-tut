@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { audio } from '../audio/audio';
 import { cardName } from './cards';
 import { Btn, IconBtn } from './common';
@@ -13,7 +13,8 @@ import { I, Mark, Wordmark } from './icons';
 import { Lobby } from './Lobby';
 import { loadScene, switchView } from './sceneHost';
 import { changeSettings, dismiss, inLiveHand, myHole, set, useMySeat, useStore, type Drawer } from './store';
-import { Banner, TableHud } from './TableHud';
+import { Banner, PhoneCards, TableHud } from './TableHud';
+import { usePhone } from '../phone';
 
 let started = false;
 
@@ -28,13 +29,14 @@ export function App() {
   }, []);
   useEffect(() => audio.configure(settings), [settings]);
   const inside = session === 'open';
+  const phone = usePhone(null);
   return (
     <Guard>
       <div ref={host} className="stage" />
       {ready && !notice && (
-        <div className={`ui ${tableId === null ? 'at-lobby' : 'at-table'} ${drawer ? 'has-drawer' : ''}`}>
+        <div className={`ui ${tableId === null ? 'at-lobby' : 'at-table'} ${drawer ? 'has-drawer' : ''}`} style={phone ? { '--dock-w': `${phone.dockW}px`, '--dock-h': `${phone.dockH}px` } as CSSProperties : undefined}>
           {tableId === null && <div className="scrim" aria-hidden="true" />}
-          {inside && tableId !== null && <><TableHud /><Banner /></>}
+          {inside && tableId !== null && <><TableHud /><PhoneCards /><Banner /></>}
           {inside && <TopBar />}
           {!inside && <div className="corner"><ViewSwitch /></div>}
           {!inside ? <Gate /> : tableId === null ? <Lobby /> : <><Dock /><TableStatus /></>}
@@ -67,18 +69,55 @@ function Loading() {
 
 /** Always on screen: 3D needs a graphics card, and not every machine has one. */
 function ViewSwitch() {
+  const phone = !!usePhone(null);
   const mode = useStore((s) => s.sceneMode), loading = useStore((s) => s.sceneLoading);
   const to = (loading ?? mode) === '2d' ? '3d' : '2d';
   return (
-    <button type="button" className="view-switch" onClick={() => void switchView(to)} title={to === '2d' ? 'Switch to the 2D table: runs on any machine' : 'Switch to the 3D table: needs a graphics card'}>
-      {loading ? <><span className="spin" aria-hidden="true" />Loading {loading === '3d' ? '3D' : '2D'}</> : <>{to === '2d' ? '2D table' : '3D table'}</>}
+    <button type="button" className="view-switch" aria-label={loading ? undefined : `Switch to the ${to === '2d' ? '2D' : '3D'} table`} onClick={() => void switchView(to)} title={to === '2d' ? 'Switch to the 2D table: runs on any machine' : 'Switch to the 3D table: needs a graphics card'}>
+      {loading ? <><span className="spin" aria-hidden="true" />{!phone && 'Loading '}{loading === '3d' ? '3D' : '2D'}</> : <>{to === '2d' ? '2D' : '3D'}{!phone && ' table'}</>}
     </button>
   );
 }
 
 const toggle = (d: Drawer) => set((s) => ({ drawer: s.drawer === d ? null : d }));
 
+/** Phones have no room for a row of icons, so everything but the essentials sits in one menu. */
+function PhoneMenu() {
+  const s = useStore();
+  const me = useMySeat();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    addEventListener('pointerdown', away); addEventListener('keydown', esc);
+    return () => { removeEventListener('pointerdown', away); removeEventListener('keydown', esc); };
+  }, [open]);
+  const t = s.table, atTable = s.tableId !== null;
+  const item = (icon: ReactNode, label: string, run: () => void, extra?: ReactNode, off = false) => <button type="button" disabled={off} onClick={() => { setOpen(false); run(); }}>{icon}<span>{label}</span>{extra}</button>;
+  const seated = atTable && me && !me.leaving;
+  return (
+    <div className="phone-menu" ref={box}>
+      <IconBtn label={`Menu${s.vault?.backedUp ? '' : ', recovery key not saved'}`} aria-expanded={open} onClick={() => setOpen(!open)}><I.menu />{!s.vault?.backedUp && <i className="dot" aria-hidden="true" />}</IconBtn>
+      {open && (
+        <div className="menu-list">
+          {seated && !me.sittingOut && item(<I.eye />, 'Stand up and watch', () => void standUp())}
+          {seated && item(<I.plus />, 'Add chips', () => set({ dialog: { kind: 'topup' } }), null, inLiveHand(t, me) || big(me.stack) >= big(t?.maxBuyIn))}
+          {atTable && t?.room && roomPassword(t.room) && item(<I.copy />, 'Invite players', () => set({ dialog: { kind: 'invite' } }))}
+          {atTable && item(<I.history />, 'Hand history', () => set({ drawer: 'history' }))}
+          {item(<I.chain />, 'The chain', () => set({ drawer: 'explorer' }))}
+          {item(s.settings.muted ? <I.mute /> : <I.sound />, s.settings.muted ? 'Turn sound on' : 'Mute', () => changeSettings({ muted: !s.settings.muted }))}
+          {item(<I.settings />, 'Settings', () => set({ drawer: 'settings' }))}
+          {item(<I.user />, 'Account', () => set({ drawer: 'account' }), <b className="num">{s.account ? chips(s.account.balance) : '–'}</b>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TopBar() {
+  const phone = !!usePhone(null);
   const s = useStore();
   const me = useMySeat();
   const { state } = useFairness();
@@ -92,11 +131,11 @@ function TopBar() {
           <>
             {me ? <IconBtn label="Leave table" onClick={() => set({ dialog: { kind: 'leave' } })}><I.leave /></IconBtn> : <IconBtn label="Back to the lobby" onClick={exitTable}><I.back /></IconBtn>}
             <div className="table-title"><b>{t?.room && <span className="lock"><I.lock /><span className="sr">Private room. </span></span>}{t ? clean(t.name, 32) || `Table ${t.id}` : 'Opening table'}</b>{t && <span className="num">{chips(t.smallBlind)} / {chips(t.bigBlind)}{t.hand ? <i>Hand {t.hand.handNo.toLocaleString('en')}</i> : null}</span>}</div>
-            {me && !me.leaving && <div className="seat-tools">
+            {!phone && me && !me.leaving && <div className="seat-tools">
               {!me.sittingOut && <button type="button" title="Give up your seat and keep watching" onClick={() => void standUp()}>Stand up</button>}
               <button type="button" disabled={busyHand || big(me.stack) >= big(t?.maxBuyIn)} onClick={() => set({ dialog: { kind: 'topup' } })}>Add chips</button>
             </div>}
-            {t?.room && roomPassword(t.room) && <div className="seat-tools"><button type="button" onClick={() => set({ dialog: { kind: 'invite' } })}>Invite</button></div>}
+            {!phone && t?.room && roomPassword(t.room) && <div className="seat-tools"><button type="button" onClick={() => set({ dialog: { kind: 'invite' } })}>Invite</button></div>}
           </>
         )}
       </div>
@@ -104,16 +143,19 @@ function TopBar() {
         <ViewSwitch />
         {s.tableId !== null && <>
           <IconBtn label={state === 'verified' ? 'Fair dealing: cards verified' : 'Fair dealing'} className={`fair ${state}`} {...pressed('fairness')}>{state === 'verified' ? <I.shieldOk /> : <I.shield />}</IconBtn>
-          <IconBtn label="Hand history" {...pressed('history')}><I.history /></IconBtn>
+          {!phone && <IconBtn label="Hand history" {...pressed('history')}><I.history /></IconBtn>}
         </>}
+        {!phone && <>
         <IconBtn label="The chain" {...pressed('explorer')}><I.chain /></IconBtn>
         <IconBtn label={s.settings.muted ? 'Turn sound on' : 'Mute'} onClick={() => changeSettings({ muted: !s.settings.muted })}>{s.settings.muted ? <I.mute /> : <I.sound />}</IconBtn>
         <IconBtn label="Settings" {...pressed('settings')}><I.settings /></IconBtn>
-        <button type="button" className="acct" {...pressed('account')} aria-label={`Account, balance ${chips(s.account?.balance)} p2pCHIP${s.vault?.backedUp ? '' : ', recovery key not saved'}`}>
+        </>}
+        {(!phone || s.tableId === null) && <button type="button" className="acct" {...pressed('account')} aria-label={`Account, balance ${chips(s.account?.balance)} p2pCHIP${s.vault?.backedUp ? '' : ', recovery key not saved'}`}>
           <span className="acct-who">{s.account?.name || s.vault?.name ? clean(s.account?.name || s.vault?.name, 16) : who('', s.vault?.address ?? '')}</span>
           <b className="num">{s.account ? chips(s.account.balance) : '–'}</b>
-          {!s.vault?.backedUp && <i className="dot" aria-hidden="true" />}
-        </button>
+          {!s.vault?.backedUp && !phone && <i className="dot" aria-hidden="true" />}
+        </button>}
+        {phone && <PhoneMenu />}
       </nav>
       {s.settingUp && <div className="setup" role="status"><span className="spin" aria-hidden="true" />{s.settingUp}</div>}
     </header>
