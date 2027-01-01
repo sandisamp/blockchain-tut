@@ -22,6 +22,9 @@ import (
 // startNode serves a node on a free local port and returns its URL and a stop function.
 func startNode(t *testing.T, cfg Config) (*Node, string, func()) {
 	t.Helper()
+	if cfg.ChainID == "" {
+		cfg.ChainID = testChain
+	}
 	n, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +50,27 @@ func startNode(t *testing.T, cfg Config) (*Node, string, func()) {
 	return n, "http://" + ln.Addr().String(), stop
 }
 
+// claimNode makes tkey(211) the owner, the way the owner's browser does.
+func claimNode(t *testing.T, n *Node) {
+	t.Helper()
+	path := filepath.Join(n.cfg.DataDir, ownerCodeFile)
+	code, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+		t.Fatal("setup code is readable by others")
+	}
+	k := tkey(211)
+	if err := n.Submit(types.NewTx(k, testChain, 0, claimFor(testChain, crypto.OwnerClaimKey("someone@else.com", string(code)), k))); err == nil {
+		t.Fatal("claimed with another email")
+	}
+	if err := n.Submit(types.NewTx(k, testChain, 0, claimFor(testChain, crypto.OwnerClaimKey(OwnerEmail, string(code)), k))); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "owner", func() bool { return n.chain.Info().Globals.Owner == k.Addr })
+}
+
 func get(t *testing.T, url string) (int, http.Header, string) {
 	t.Helper()
 	r, err := http.Get(url)
@@ -58,7 +82,7 @@ func get(t *testing.T, url string) (int, http.Header, string) {
 	return r.StatusCode, r.Header, string(b)
 }
 
-const testChain = "p2pchip-2"
+const testChain = "p2pchip-test"
 
 func postTx(t *testing.T, url string, raw []byte) (int, string) {
 	t.Helper()
@@ -142,6 +166,7 @@ func TestNodeEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	n, url, stop := startNode(t, Config{DataDir: dir, WebDir: web, TxRate: 100})
 	f, furl, _ := startNode(t, Config{DataDir: t.TempDir(), WebDir: web, Peer: url})
+	claimNode(t, n)
 
 	// static files
 	for _, c := range []struct {
@@ -299,6 +324,11 @@ func TestCoins(t *testing.T) {
 func TestBotsWaitForAnAudience(t *testing.T) {
 	t.Parallel()
 	n, url, _ := startNode(t, Config{DataDir: t.TempDir(), Bots: 4})
+	time.Sleep(300 * time.Millisecond)
+	if n.chain.Table(1).Seated() != 0 {
+		t.Fatal("bots played before there was an owner")
+	}
+	claimNode(t, n)
 	tb := n.chain.Table(1)
 	eventually(t, "bots sit down", func() bool { tb = n.chain.Table(1); return tb.Seated() == 3 && tb.NextHandMs != 0 })
 	time.Sleep(2500 * time.Millisecond)

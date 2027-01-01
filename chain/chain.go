@@ -3,6 +3,7 @@
 package chain
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,14 @@ type Event struct {
 	Accounts []crypto.Address // changed, sorted
 }
 
+// Journal is what happened at one private table in one block.
+type Journal struct {
+	Height, TimestampMs uint64
+	Table               *poker.Table // as committed; must not be modified
+	Events              []poker.Event
+	Names               map[crypto.Address]string // of everyone in Events, at that time
+}
+
 type txPos struct {
 	height uint64
 	index  uint32
@@ -64,11 +73,16 @@ type Chain struct {
 	onEvent  func(Event)
 	notifyMu sync.Mutex // keeps event order equal to commit order
 	unlock   func()
+	journal  func(Journal)
 }
 
 // Open loads or creates the chain in dir and replays the whole log, verifying every
 // signature, transition and state root. gen is written on first use; later runs must match it.
-func Open(dir string, gen *Genesis) (*Chain, error) {
+func Open(dir string, gen *Genesis) (*Chain, error) { return OpenJournal(dir, gen, nil) }
+
+// OpenJournal is Open with a listener for private games. It is called in block order, first for
+// every stored block and then for each new one, with the chain locked: it must not call back.
+func OpenJournal(dir string, gen *Genesis, journal func(Journal)) (*Chain, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -76,7 +90,7 @@ func Open(dir string, gen *Genesis) (*Chain, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := open(dir, gen)
+	c, err := open(dir, gen, journal)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -85,7 +99,7 @@ func Open(dir string, gen *Genesis) (*Chain, error) {
 	return c, nil
 }
 
-func open(dir string, gen *Genesis) (*Chain, error) {
+func open(dir string, gen *Genesis, journal func(Journal)) (*Chain, error) {
 	path := filepath.Join(dir, "genesis.json")
 	if saved, err := LoadGenesis(path); err == nil {
 		if saved.Hash() != gen.Hash() {
@@ -104,7 +118,7 @@ func open(dir string, gen *Genesis) (*Chain, error) {
 		return nil, err
 	}
 	c := &Chain{gen: gen, state: state, tip: b0, block0: b0, index: map[crypto.Hash]txPos{},
-		inPool: map[crypto.Hash]bool{}, poolBy: map[crypto.Address]int{}}
+		inPool: map[crypto.Hash]bool{}, poolBy: map[crypto.Address]int{}, journal: journal}
 	c.log, err = openLog(filepath.Join(dir, "blocks.log"), func(_ int, data []byte) error {
 		b, err := types.DecodeBlock(data, gen.ChainID)
 		if err != nil {
@@ -182,7 +196,24 @@ func (c *Chain) commitBlock(b *types.Block, raw []byte) (*overlay, error) {
 		return nil, err
 	}
 	c.setTip(b)
+	c.record(b, o)
 	return o, nil
+}
+
+func (c *Chain) record(b *types.Block, o *overlay) {
+	if c.journal == nil {
+		return
+	}
+	for id, events := range o.events {
+		names := map[crypto.Address]string{}
+		for _, e := range events {
+			names[e.Addr] = c.state.accounts[e.Addr].Name
+			for _, p := range e.Players {
+				names[p.Addr] = c.state.accounts[p.Addr].Name
+			}
+		}
+		c.journal(Journal{b.Height, b.TimestampMs, c.state.tables[id], events, names})
+	}
 }
 
 func (c *Chain) setTip(b *types.Block) {
@@ -259,6 +290,7 @@ func (c *Chain) produce(k *crypto.Key, nowMs uint64) (*types.Block, *overlay, er
 		return nil, nil, err
 	}
 	c.setTip(b)
+	c.record(b, o)
 	c.pool = slices.DeleteFunc(c.pool, func(p poolTx) bool { return dropped[p.tx.Hash] })
 	c.resetPending(nowMs)
 	return b, o, nil
@@ -311,10 +343,34 @@ func (c *Chain) addPool(p poolTx) {
 func (c *Chain) Submit(tx *types.Tx, nowMs uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.submit(tx, nowMs)
+}
+
+// SubmitForTable builds a transaction from a table as it will be after everything already
+// queued, and queues it behind that. Without this, players who keep sitting down and standing up
+// could make the dealer's number of cards wrong every time. build returns nil to do nothing.
+func (c *Chain) SubmitForTable(k *crypto.Key, table, nowMs uint64, build func(t *poker.Table, clock uint64) types.Payload) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := c.pending.table(table)
+	if t == nil {
+		return nil
+	}
+	p := build(t, nextClock(&c.tip.Header, nowMs))
+	if p == nil {
+		return nil
+	}
+	return c.submit(types.NewTx(k, c.gen.ChainID, c.pending.account(k.Addr).Nonce, p), nowMs)
+}
+
+func (c *Chain) submit(tx *types.Tx, nowMs uint64) error {
 	if _, ok := c.index[tx.Hash]; ok || c.inPool[tx.Hash] {
 		return ErrKnownTx
 	}
-	if len(c.pool) >= MaxMempool || c.poolBy[tx.From] >= maxPerAccount {
+	// A full pool must not keep seated players or the dealer from acting in time.
+	dealer := tx.PubKey == c.gen.Dealer
+	urgent := dealer || c.state.accounts[tx.From].Escrow > 0
+	if len(c.pool) >= MaxMempool && !urgent || c.poolBy[tx.From] >= maxPerAccount && !dealer {
 		return ErrPoolFull
 	}
 	c.pending.g.ClockMs = max(c.pending.g.ClockMs, nextClock(&c.tip.Header, nowMs))
@@ -398,6 +454,9 @@ func (c *Chain) Account(a crypto.Address) (acc Account, nextNonce uint64, ok boo
 func (c *Chain) Lookup(name string) (crypto.Address, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if !validName(name) {
+		return crypto.Address{}, false
+	}
 	return c.state.nameOwner(strings.ToLower(name))
 }
 
@@ -477,6 +536,26 @@ func (c *Chain) Rich(n int) []Holder {
 		out[i].NextNonce = c.pending.account(out[i].Addr).Nonce
 	}
 	return out
+}
+
+// Players returns up to n accounts of people by name, leaving out bots, the owner and the
+// block producer.
+func (c *Chain) Players(n int) []Holder {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := []Holder{}
+	for a, v := range c.state.accounts {
+		if !v.Bot && a != c.state.g.Owner && a != c.gen.Proposer.Address() && a != c.gen.Dealer.Address() {
+			out = append(out, Holder{Addr: a, Account: v, NextNonce: c.pending.account(a).Nonce})
+		}
+	}
+	slices.SortFunc(out, func(x, y Holder) int {
+		if (x.Name == "") != (y.Name == "") { // unnamed accounts last
+			return strings.Compare(y.Name, x.Name)
+		}
+		return cmp.Or(strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)), slices.Compare(x.Addr[:], y.Addr[:]))
+	})
+	return out[:min(n, len(out))]
 }
 
 // Verify recomputes supply totals and the state root from scratch.

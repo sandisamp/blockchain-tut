@@ -164,14 +164,31 @@ func run(o *overlay, tx *types.Tx) error {
 		if p.Amount == 0 {
 			return errors.New("amount must be positive")
 		}
+		if p.To == from {
+			return errors.New("that is your own address")
+		}
+		if p.Amount < MinNewAccount && o.account(p.To) == (Account{}) {
+			return fmt.Errorf("the first transfer to a new account must be at least %d p2pCHIP", MinNewAccount/Coin)
+		}
 		if err := o.debit(from, p.Amount); err != nil {
 			return err
 		}
+		if acc := o.account(from); acc.Tables > 0 && acc.Balance+acc.Escrow < MinTableHolding {
+			return fmt.Errorf("keep at least %d p2pCHIP while a table you opened exists", MinTableHolding/Coin)
+		}
+		if acc := o.account(from); acc.Balance+acc.Escrow < acc.Locked {
+			return errors.New("starting chips are for playing: only what you hold above them can be sent")
+		}
 		return o.credit(p.To, p.Amount)
 	case *types.SetName:
+		if acc := o.account(from); acc.Balance+acc.Escrow == 0 {
+			return errors.New("get some chips before choosing a name")
+		}
 		return o.setName(from, p.Name)
 	case *types.Faucet:
 		return faucet(o, from)
+	case *types.ClaimOwner:
+		return claimOwner(o, from, tx.ChainID, p)
 	case *types.CreateTable:
 		return createTable(o, from, p)
 	case *types.JoinTable:
@@ -199,7 +216,38 @@ func run(o *overlay, tx *types.Tx) error {
 	return errors.New("unknown transaction type")
 }
 
+// claimOwner gives one account everything the genesis set aside, and funds the bots from it.
+func claimOwner(o *overlay, from crypto.Address, chainID string, p *types.ClaimOwner) error {
+	if !o.g.Owner.IsZero() {
+		return errors.New("this game already has an owner")
+	}
+	if o.g.OwnerKey == (crypto.PubKey{}) || !crypto.Verify(o.g.OwnerKey, crypto.OwnerClaimHash(chainID, from), p.Proof) {
+		return errors.New("wrong owner email or setup code")
+	}
+	all, err := add(o.g.Faucet, o.g.Treasury)
+	if err != nil {
+		return err
+	}
+	o.g.Owner, o.g.Faucet, o.g.Treasury = from, 0, 0
+	if err := o.credit(from, all); err != nil {
+		return err
+	}
+	for _, b := range o.g.bots {
+		if err := errors.Join(o.debit(from, b.Amount), o.credit(b.Address, b.Amount)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// faucet pays starting chips out of the owner's wallet.
 func faucet(o *overlay, from crypto.Address) (err error) {
+	if o.g.Owner.IsZero() {
+		return errors.New("the game owner has not set up yet, so there are no starting chips")
+	}
+	if from == o.g.Owner {
+		return errors.New("the faucet pays from your own account")
+	}
 	acc := o.account(from)
 	held, err := add(acc.Balance, acc.Escrow)
 	if err != nil {
@@ -211,10 +259,11 @@ func faucet(o *overlay, from crypto.Address) (err error) {
 	if o.g.ClockMs < acc.FaucetReadyMs {
 		return fmt.Errorf("faucet cooldown: try again in %d s", (acc.FaucetReadyMs-o.g.ClockMs+999)/1000)
 	}
-	if o.g.Faucet, err = sub(o.g.Faucet, FaucetAmount); err != nil {
-		return errors.New("the faucet is empty")
+	if o.debit(o.g.Owner, FaucetAmount) != nil {
+		return errors.New("the game owner is out of chips")
 	}
 	acc.FaucetReadyMs = o.g.ClockMs + FaucetCooldownMs
+	acc.Locked = min(acc.Locked, held) + FaucetAmount // what was lost at the tables is no longer locked
 	o.accounts[from] = acc
 	return o.credit(from, FaucetAmount)
 }
@@ -226,6 +275,18 @@ func createTable(o *overlay, from crypto.Address, p *types.CreateTable) error {
 	}
 	if o.tableCount() >= MaxTables {
 		return errors.New("too many tables on the chain")
+	}
+	if need := max(p.MinBuyIn, MinTableHolding); acc.Balance+acc.Escrow < need {
+		return fmt.Errorf("you need %d p2pCHIP to open this table", (need+Coin-1)/Coin)
+	}
+	for id := uint64(1); id < o.g.NextTable; id++ { // the permanent tables have the first ids
+		t := o.table(id)
+		if t == nil || !t.Permanent {
+			break
+		}
+		if skeleton(t.Name) == skeleton(p.Name) {
+			return errors.New("that name belongs to a house table")
+		}
 	}
 	t, err := poker.New(o.g.NextTable, from, p, o.g.ClockMs)
 	if err != nil {

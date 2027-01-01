@@ -314,6 +314,23 @@ kbd { display: inline-grid; place-items: center; min-width: 19px; height: 19px; 
 .hand { padding: 0 0 16px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
 .hand p { color: var(--sand); font-size: 13.5px; padding: 1.5px 0; }
 .hand .street { color: var(--ivory); padding: 6px 0 4px; }
+
+.hands { margin-top: 14px; } .hand h3 time { float: right; color: var(--sand); font-weight: 400; font-size: 12.5px; }
+.games { list-style: none; margin: 6px 0 0; padding: 0; }
+.games button { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; width: 100%; padding: 12px 0; text-align: left; border-bottom: 1px solid var(--line); }
+.games button b { grid-column: 1 / -1; } .games button > span { color: var(--sand); font-size: 13px; } .games button:hover b { color: var(--brass-lit); }
+.game-head { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 12px -14px; } .drawer .game-name { font-size: 17px; }
+.badge { margin-left: 8px; padding: 2px 8px; border-radius: 99px; background: rgb(211 171 102 / .18); color: var(--brass-lit); font: 560 12px/1.5 var(--body); vertical-align: middle; }
+.find { width: 100%; }
+.people { list-style: none; margin: 10px 0 0; padding: 0; }
+.people li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.people .rname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.odds-cards { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; } .odds-cards > span { display: flex; gap: 4px; flex: none; }
+.odds-stats { grid-template-columns: repeat(3, 1fr); margin-bottom: 10px; } .odds-stats dd { font-size: 24px; }
+.ranks { list-style: none; margin: 8px 0 14px; padding: 0; }
+.ranks li { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.ranks small { display: block; color: var(--sand); font-size: 12.5px; }
+.ranks-cards { grid-column: 1 / -1; display: flex; gap: 4px; }
 .hand .strong { color: var(--brass-lit); }
 .seal { display: flex; gap: 14px; margin-bottom: 18px; }
 .seal svg { width: 34px; height: 34px; flex: none; color: var(--sand); }

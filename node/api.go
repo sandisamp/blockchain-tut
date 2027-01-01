@@ -35,11 +35,12 @@ func (n *Node) Handler() http.Handler {
 	m.HandleFunc("GET /api/table/{id}", n.getTable)
 	m.HandleFunc("POST /api/tx", n.postTx)
 	m.HandleFunc("GET /api/tx/{hash}", n.getTx)
-	m.HandleFunc("GET /api/blocks", n.getBlocks)
-	m.HandleFunc("GET /api/block/{height}/raw", n.getRawBlock)
-	m.HandleFunc("GET /api/rawblocks", n.getRawBlocks)
+	m.HandleFunc("GET /api/blocks", n.costly(n.getBlocks))
+	m.HandleFunc("GET /api/block/{height}/raw", n.costly(n.getRawBlock))
+	m.HandleFunc("GET /api/rawblocks", n.costly(n.getRawBlocks))
 	m.HandleFunc("GET /api/genesis", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, n.chain.Genesis()) })
-	m.HandleFunc("GET /api/richlist", n.getRich)
+	m.HandleFunc("GET /api/richlist", n.costly(n.getRich))
+	m.HandleFunc("GET /api/players", n.costly(n.getPlayers))
 	m.HandleFunc("GET /ws", n.hub.serve)
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { httpError(w, 404, "no such endpoint") })
 	m.HandleFunc("/", n.static)
@@ -64,9 +65,18 @@ func (n *Node) Handler() http.Handler {
 
 func (n *Node) getStatus(w http.ResponseWriter, _ *http.Request) {
 	i, g := n.chain.Info(), n.chain.Genesis()
-	v := msg{"chainId": g.ChainID, "height": i.Tip.Height, "clockMs": i.Tip.ClockMs, "timestampMs": i.Tip.TimestampMs,
+	faucet := i.Globals.Faucet + i.Globals.Treasury
+	if !i.Globals.Owner.IsZero() { // starting chips come out of the owner's wallet
+		acc, _, _ := n.chain.Account(i.Globals.Owner)
+		faucet = acc.Balance
+	}
+	owner := ""
+	if !i.Globals.Owner.IsZero() {
+		owner = i.Globals.Owner.String()
+	}
+	v := msg{"owner": owner, "ownerKey": g.OwnerKey, "ownerEmailHash": crypto.OwnerEmailHash(OwnerEmail), "chainId": g.ChainID, "height": i.Tip.Height, "clockMs": i.Tip.ClockMs, "timestampMs": i.Tip.TimestampMs,
 		"supply": amount(i.Globals.Supply()), "genesisSupply": amount(i.Globals.Genesis), "minted": amount(i.Globals.Minted),
-		"faucetRemaining": amount(i.Globals.Faucet), "treasury": amount(i.Globals.Treasury),
+		"faucetRemaining": amount(faucet), "treasury": amount(i.Globals.Treasury),
 		"proposer": g.Proposer.Address().String(), "dealer": g.Dealer.Address().String(), "peers": n.peerCount(),
 		"readOnly": n.cfg.Peer != "", "genesisHash": g.Hash(), "tipHash": i.Tip.Hash, "stateRoot": i.Tip.StateRoot}
 	if s := n.syncError(); s != "" {
@@ -117,34 +127,65 @@ func (n *Node) getTable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, v)
 }
 
-func (n *Node) postTx(w http.ResponseWriter, r *http.Request) {
+func tooMany(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	httpError(w, http.StatusTooManyRequests, "too many requests, slow down")
+}
+
+// refuse answers a malformed request, which counts against the sender's IP address.
+func (n *Node) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	if !n.txLimit.allow(n.clientIP(r)) {
-		w.Header().Set("Retry-After", "1")
-		httpError(w, http.StatusTooManyRequests, "too many transactions, slow down")
+		tooMany(w)
 		return
 	}
+	httpError(w, 400, why)
+}
+
+// costly limits queries that read many blocks or accounts.
+func (n *Node) costly(f http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !n.reads.allow(n.clientIP(r)) {
+			tooMany(w)
+			return
+		}
+		f(w, r)
+	}
+}
+
+func (n *Node) postTx(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Raw string `json:"raw"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*types.MaxTxSize+256)).Decode(&in); err != nil {
-		httpError(w, 400, "invalid request body")
+		n.refuse(w, r, "invalid request body")
 		return
 	}
 	raw, err := hex.DecodeString(in.Raw)
 	if err != nil {
-		httpError(w, 400, "raw must be hex")
+		n.refuse(w, r, "raw must be hex")
 		return
 	}
 	tx, err := types.DecodeTx(raw, n.chain.Genesis().ChainID)
 	if err != nil {
-		httpError(w, 400, "invalid transaction: "+err.Error())
+		n.refuse(w, r, "invalid transaction: "+err.Error())
+		return
+	}
+	// Players with chips on a table have their own allowance. Otherwise anyone sharing their IP
+	// address could use it up and make them time out.
+	ip := n.clientIP(r)
+	who := ip
+	if acc, _, _ := n.chain.Account(tx.From); acc.Escrow > 0 {
+		who = tx.From.String()
+	}
+	if !n.txLimit.allow(who) {
+		tooMany(w)
 		return
 	}
 	if n.cfg.Peer != "" {
 		n.forward(w, r, tx)
 		return
 	}
-	if err := n.Submit(tx); err != nil {
+	if err := n.submitFrom(tx, ip); err != nil {
 		httpError(w, 400, err.Error())
 		return
 	}
@@ -238,6 +279,15 @@ func (n *Node) getRawBlocks(w http.ResponseWriter, r *http.Request) {
 func (n *Node) getRich(w http.ResponseWriter, _ *http.Request) {
 	out := []accountView{}
 	for _, h := range n.chain.Rich(20) {
+		out = append(out, viewAccount(h.Addr, h.Account, h.NextNonce))
+	}
+	writeJSON(w, 200, msg{"accounts": out})
+}
+
+// getPlayers lists people for the owner's give-chips screen. It is as public as the chain itself.
+func (n *Node) getPlayers(w http.ResponseWriter, _ *http.Request) {
+	out := []accountView{}
+	for _, h := range n.chain.Players(1000) {
 		out = append(out, viewAccount(h.Addr, h.Account, h.NextNonce))
 	}
 	writeJSON(w, 200, msg{"accounts": out})

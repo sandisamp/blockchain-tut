@@ -18,6 +18,7 @@ export const I = {
   check: () => <Icon size={16}><path d="m5 12.500 4.500 4.500L19 7.500" /></Icon>,
   menu: () => <Icon size={22}><path d="M4 7h16M4 12h16M4 17h16" /></Icon>,
   user: () => <Icon><circle cx="12" cy="8" r="3.800" /><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6" /></Icon>,
+  help: () => <Icon><circle cx="12" cy="12" r="8.500" /><path d="M9.500 9.700a2.500 2.500 0 1 1 3.700 2.200c-.8.450-1.200.9-1.200 1.900M12 16.600v.1" /></Icon>,
   lock: () => <Icon size={15}><rect x="5.500" y="11" width="13" height="9" rx="2" /><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3" /></Icon>,
   plus: () => <Icon size={16}><path d="M12 5v14M5 12h14" /></Icon>,
   eye: () => <Icon><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12Z" /><circle cx="12" cy="12" r="2.800" /></Icon>,

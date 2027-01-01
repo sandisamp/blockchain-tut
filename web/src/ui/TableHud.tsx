@@ -12,7 +12,7 @@ import { getScene } from './sceneHost';
 import { openBuyIn } from './game';
 import { get, handPlayer, myHole, useMySeat, useStore, wasVoided } from './store';
 
-const TAG: Record<string, string> = { fold: 'Fold', check: 'Check', call: 'Call', bet: 'Bet', raise: 'Raise', sb: 'Small blind', bb: 'Big blind' };
+const TAG: Record<string, string> = { fold: 'Fold', check: 'Check', call: 'Call', bet: 'Bet', raise: 'Raise', sb: 'Small blind', bb: 'Big blind', post: 'Posts blind' };
 const monogram = (s: Seat): string => (clean(s.name, 16) || 'P').charAt(0).toUpperCase();
 
 /** Chips a player can see behind them right now. Winnings appear once the result is revealed. */
@@ -55,7 +55,7 @@ export function Medallion({ letter, timing, table, dealer }: { letter: string; t
   );
 }
 
-const SHORT_TAG: Record<string, string> = { ...TAG, sb: 'Small', bb: 'Big' };
+const SHORT_TAG: Record<string, string> = { ...TAG, sb: 'Small', bb: 'Big', post: 'Post' };
 
 const Plate = memo(function Plate({ t, seat, revealed, phone }: { t: Table; seat: Seat; revealed: boolean; phone: boolean }) {
   const h = t.hand;

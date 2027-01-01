@@ -221,11 +221,12 @@ const http = createServer(async (req, res) => {
   const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); res.end(JSON.stringify(body)); };
   try {
     if (api !== 'api') return send(404, { error: 'not found' });
-    if (what === 'status') return send(200, { chainId: CHAIN, height: blocks.length - 1, clockMs: clock, timestampMs: lastBlock, supply: 100_000_000n * COIN, genesisSupply: 100_000_000n * COIN, minted: 0n, faucetRemaining: faucetLeft, proposer: bots[0].address, dealer: bots[0].address, peers: 0, readOnly: false, stateRoot: blocks.at(-1)?.stateRoot });
+    if (what === 'status') return send(200, { owner: bots[0].address, ownerKey: '', ownerEmailHash: '', chainId: CHAIN, height: blocks.length - 1, clockMs: clock, timestampMs: lastBlock, supply: 100_000_000n * COIN, genesisSupply: 100_000_000n * COIN, minted: 0n, faucetRemaining: faucetLeft, proposer: bots[0].address, dealer: bots[0].address, peers: 0, readOnly: false, stateRoot: blocks.at(-1)?.stateRoot });
     if (what === 'account') return send(200, accounts.get(id) ?? { address: id, name: '', balance: '0', escrow: '0', nonce: 0, nextNonce: 0, faucetReadyAtMs: 0 });
     if (what === 'name') { const a = names.get(id.toLowerCase()); return a ? send(200, account(a)) : send(404, { error: 'unknown name' }); }
     if (what === 'tables') return send(200, { tables: [...tables.values()].map(summaryOf) });
     if (what === 'table') { const t = tables.get(Number(id)); return t ? send(200, t.room ? { ...view(t), hand: null } : view(t)) : send(404, { error: 'this table does not exist' }); }
+    if (what === 'players') return send(200, { accounts: [...accounts.values()].filter((a) => !isBot(a.address)) });
     if (what === 'richlist') return send(200, { accounts: [...accounts.values()].sort((a, b) => (a.balance + a.escrow > b.balance + b.escrow ? -1 : 1)).slice(0, 20) });
     if (what === 'blocks') { const n = Math.min(100, Number(url.searchParams.get('limit') ?? 20)), end = Number(url.searchParams.get('from') ?? blocks.length - 1) + 1; return send(200, { blocks: blocks.slice(Math.max(0, end - n), end).reverse() }); }
     if (what === 'tx' && req.method === 'GET') return txIndex.has(id) ? send(200, txIndex.get(id)) : send(404, { error: 'not found' });
@@ -250,6 +251,8 @@ http.on('upgrade', (req, sock) => {
       if (op === 8) return gone(); if (op === 9) { frame(10, data); continue; } if (op !== 1) continue;
       const m = JSON.parse(data.toString());
       if (m.t === 'sub') { const t = tables.get(m.table); if (!t) { c.send({ t: 'error', error: 'this table does not exist' }); continue; } if (t.room && !t.seats.some((s) => s && s.address === c.authed) && !(m.room && provesRoom(t, 'p2pchip/roomview/v1', new Writer().str(CHAIN).u64(t.id).raw(fromHex(challenge)).done(), fromHex(m.room)))) { c.send({ t: 'locked', table: t.id }); continue; } c.table = m.table; c.send({ t: 'table', table: view(t) }); hole(c, true); }
+      else if (m.t === 'rooms') c.send({ t: 'rooms', rooms: [] });
+      else if (m.t === 'history') c.send({ t: 'history', table: m.table, denied: true });
       else if (m.t === 'unsub') c.table = 0;
       else if (m.t === 'watch') { c.watch = m.address; c.send({ t: 'account', account: account(m.address) }); }
       else if (m.t === 'auth') {

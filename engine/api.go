@@ -44,7 +44,8 @@ type Action struct {
 type Config struct {
 	SmallBlind uint64
 	BigBlind   uint64
-	Button     int // seat index of the button; must be a dealt-in seat
+	Button     int   // seat index of the button; must be a dealt-in seat
+	Posts      []int // seats that missed blinds and put in a full big blind, with 3+ players
 }
 
 type PlayerIn struct {

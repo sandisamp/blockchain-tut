@@ -1,6 +1,7 @@
 // The Go node writes testdata/vectors.json; both sides must produce the same bytes.
 import { describe, expect, it } from 'vitest';
 import * as c from './codec';
+import { ownerClaimSeed, ownerEmailHash, signOwnerClaim } from './owner';
 
 type Fields = Record<string, string | number | boolean>;
 interface Vectors {
@@ -18,6 +19,10 @@ const build: Record<string, (f: Fields, seed: string) => c.Payload> = {
   Transfer: (f) => c.payloads.transfer(String(f.to), b(f.amount)),
   SetName: (f) => c.payloads.setName(String(f.name)),
   Faucet: () => c.payloads.faucet(),
+  ClaimOwner: (f, seed) => {
+    expect(ownerEmailHash(String(f.email))).toBe(f.emailHash);
+    return c.payloads.claimOwner(signOwnerClaim(ownerClaimSeed(String(f.email), String(f.code)), v.chainId, c.addressOf(c.fromHex(seed))));
+  },
   CreateTable: (f) => c.payloads.createTable({ name: String(f.name), smallBlind: b(f.smallBlind), bigBlind: b(f.bigBlind), maxSeats: n(f.maxSeats), minBuyIn: b(f.minBuyIn), maxBuyIn: b(f.maxBuyIn), turnMs: n(f.turnMs), room: f.roomKey ? { key: String(f.roomKey), salt: String(f.roomSalt) } : null }),
   JoinTable: (f, seed) => c.payloads.joinTable(n(f.table), n(f.seat), b(f.buyIn), f.roomSeed ? c.signRoomJoin(c.fromHex(String(f.roomSeed)), v.chainId, n(f.table), c.addressOf(c.fromHex(seed))) : null),
   LeaveTable: (f) => c.payloads.leaveTable(n(f.tableId ?? f.table)),

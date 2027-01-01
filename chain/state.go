@@ -41,6 +41,8 @@ type Account struct {
 	Nonce           uint64
 	FaucetReadyMs   uint64
 	Tables          uint32 // user tables created and still open
+	Locked          uint64 // starting chips: wallet plus escrow may not be sent below this
+	Names           uint32 // names ever taken; all stay reserved for the account
 	Bot             bool
 	Name            string
 }
@@ -52,6 +54,8 @@ func (a *Account) encode() []byte {
 	w.U64(a.Nonce)
 	w.U64(a.FaucetReadyMs)
 	w.U32(a.Tables)
+	w.U64(a.Locked)
+	w.U32(a.Names)
 	w.Bool(a.Bot)
 	w.Str(a.Name)
 	return w.B
@@ -63,6 +67,10 @@ type Globals struct {
 	Genesis, Minted    uint64
 	Faucet, Treasury   uint64
 	Proposer, Dealer   crypto.PubKey
+	Owner              crypto.Address // zero until claimed
+	OwnerKey           crypto.PubKey  // proves the right to claim
+
+	bots []GenesisAccount // funded at the claim; fixed by the genesis, so not part of the root
 }
 
 func (g *Globals) Supply() uint64 { return g.Genesis + g.Minted }
@@ -74,6 +82,8 @@ func (g *Globals) encode() []byte {
 	}
 	w.Raw(g.Proposer[:])
 	w.Raw(g.Dealer[:])
+	w.Raw(g.Owner[:])
+	w.Raw(g.OwnerKey[:])
 	return w.B
 }
 
@@ -82,6 +92,7 @@ func (g *Globals) encode() []byte {
 //	"a" || address            account
 //	"g"                       globals
 //	"n" || lowercase name     owner address
+//	"n~" || skeleton of name  owner address, reserves similar-looking names
 //	"t" || u64 table id       table, as canonical JSON of the struct
 //
 // Committed tables are immutable once stored, so readers may keep pointers to them.
@@ -128,6 +139,7 @@ type overlay struct {
 	names    map[string]*crypto.Address // nil = deleted
 	tables   map[uint64]*poker.Table    // nil = deleted
 	g        Globals
+	events   map[uint64][]poker.Event // of private tables, filled by commit
 }
 
 func newOverlay(base layer) *overlay {
@@ -249,19 +261,37 @@ func validName(n string) bool {
 	return true
 }
 
+// MaxNames limits how many names one account can reserve.
+const MaxNames = 5
+
+// skeleton maps names that are easily mistaken for each other to the same string.
+func skeleton(n string) string {
+	return strings.NewReplacer("_", "", " ", "", "0", "o", "1", "l", "i", "l", "5", "s").Replace(strings.ToLower(n))
+}
+
 func (o *overlay) setName(a crypto.Address, n string) error {
 	if !validName(n) {
 		return errors.New("name must be 3-16 characters: letters, digits or _")
 	}
 	key := strings.ToLower(n) // ASCII only
-	if owner, ok := o.nameOwner(key); ok && owner != a {
-		return errors.New("name is taken")
-	}
 	acc := o.account(a)
-	if acc.Name != "" {
-		o.names[strings.ToLower(acc.Name)] = nil
+	if acc.Name != "" && acc.Escrow > 0 {
+		return errors.New("stand up first: a name cannot change during a game")
 	}
-	o.names[key] = &a
+	like := "~" + skeleton(n)
+	for _, k := range []string{key, like} {
+		if owner, ok := o.nameOwner(k); ok && owner != a {
+			return errors.New("that name is taken, or looks too much like another player's")
+		}
+	}
+	// Old names stay with their account, so nobody can pose as a player who changed name.
+	if _, mine := o.nameOwner(key); !mine {
+		if acc.Names >= MaxNames {
+			return fmt.Errorf("an account can use at most %d different names", MaxNames)
+		}
+		acc.Names++
+	}
+	o.names[key], o.names[like] = &a, &a
 	acc.Name = n
 	o.accounts[a] = acc
 	return nil
@@ -347,6 +377,7 @@ func (s *State) commit(o *overlay, accept func(crypto.Hash) error) error {
 		return err
 	}
 	s.sumBalance, s.sumEscrow, s.sumSeats, s.g = bal, esc, seats, o.g
+	o.events = map[uint64][]poker.Event{}
 	for a, v := range o.accounts {
 		s.accounts[a] = v
 	}
@@ -369,6 +400,9 @@ func (s *State) commit(o *overlay, accept func(crypto.Hash) error) error {
 		}
 		if !have {
 			s.tableIDs = slices.Insert(s.tableIDs, i, id)
+		}
+		if ev := t.TakeEvents(); len(ev) > 0 {
+			o.events[id] = ev
 		}
 		s.tables[id] = t
 		s.wake[id] = t.WakeAt()

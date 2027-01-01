@@ -28,6 +28,8 @@ func key(n byte) *crypto.Key { return crypto.KeyFromSeed([32]byte{n, 1}) }
 func newEnv(t *testing.T) *env {
 	e := &env{t: t, dir: t.TempDir(), proposer: key(250), dealer: key(251), now: t0}
 	e.gen = NewGenesis("test", t0, e.proposer.Pub, e.dealer.Pub, []GenesisAccount{{key(1).Addr, "Alice", 1000 * Coin, false}, {key(2).Addr, "Bob", 1000 * Coin, true}})
+	e.gen.OwnerKey = key(240).Pub
+	e.gen.Bots = []GenesisAccount{{key(241).Addr, "Robo", 5000 * Coin, true}}
 	e.open()
 	t.Cleanup(func() { e.c.Close() })
 	return e
@@ -103,8 +105,9 @@ func TestDoubleSpendAndNonce(t *testing.T) {
 	if e.bal(a) != 100*Coin || e.bal(b) != 1900*Coin {
 		t.Fatal(e.bal(a), e.bal(b))
 	}
-	// self-transfer neither creates nor destroys
-	e.must(a, &types.Transfer{To: a.Addr, Amount: 100 * Coin})
+	if e.send(a, &types.Transfer{To: a.Addr, Amount: Coin}) == nil {
+		t.Fatal("self-transfer accepted")
+	}
 	e.block()
 	if e.bal(a) != 100*Coin {
 		t.Fatal("self transfer changed the balance")
@@ -126,25 +129,111 @@ func TestNames(t *testing.T) {
 	}
 	e.must(key(1), &types.SetName{Name: "aliCE"})
 	e.must(key(1), &types.SetName{Name: "Carol"})
-	e.must(key(2), &types.SetName{Name: "Alice"})
-	e.block()
-	if a, ok := e.c.Lookup("alice"); !ok || a != key(2).Addr {
-		t.Fatal("freed name was not reusable")
+	for _, n := range []string{"Alice", "a1ice", "AL_ICE", "Car0l"} { // given up, or lookalikes
+		if e.send(key(2), &types.SetName{Name: n}) == nil {
+			t.Fatalf("posing as another player with %q", n)
+		}
 	}
-	if _, ok := e.c.Lookup("bob"); ok {
-		t.Fatal("old name still resolves")
+	e.block()
+	if a, ok := e.c.Lookup("alice"); !ok || a != key(1).Addr {
+		t.Fatal("old name does not stay with its account")
+	}
+	if _, ok := e.c.Lookup("~allce"); ok {
+		t.Fatal("internal key is visible")
+	}
+	e.must(key(1), &types.SetName{Name: "alice"}) // back to an own name is free
+	for _, n := range []string{"name_a", "name_b", "name_c"} {
+		e.must(key(1), &types.SetName{Name: n})
+	}
+	if e.send(key(1), &types.SetName{Name: "name_d"}) == nil {
+		t.Fatal("unlimited names")
+	}
+	e.must(key(2), &types.JoinTable{Table: 1, Seat: 0, BuyIn: 800 * Coin})
+	if e.send(key(2), &types.SetName{Name: "Other"}) == nil {
+		t.Fatal("renamed while seated")
+	}
+}
+
+func claim(signer, who *crypto.Key) *types.ClaimOwner {
+	return &types.ClaimOwner{Proof: signer.Sign(crypto.OwnerClaimHash("test", who.Addr))}
+}
+
+func TestOwner(t *testing.T) {
+	e := newEnv(t)
+	owner, robo := key(230), key(241)
+	if a, _, _ := e.c.Account(robo.Addr); a.Balance != 0 || !a.Bot || a.Name != "Robo" {
+		t.Fatalf("bot before the claim: %+v", a)
+	}
+	if e.send(key(9), &types.Faucet{}) == nil {
+		t.Fatal("faucet paid without an owner")
+	}
+	good := claim(key(240), owner)
+	for what, err := range map[string]error{"wrong code": e.send(owner, claim(key(239), owner)), "stolen proof": e.send(key(9), good), "empty": e.send(owner, &types.ClaimOwner{})} {
+		if err == nil {
+			t.Fatal("claimed with", what)
+		}
+	}
+	e.must(owner, good)
+	e.block()
+	pool := FaucetPool + TreasuryPool - 2000*Coin
+	if e.bal(owner) != uint64(pool-5000*Coin) || e.bal(robo) != 5000*Coin {
+		t.Fatal(e.bal(owner), e.bal(robo))
+	}
+	if g := e.c.Info().Globals; g.Owner != owner.Addr || g.Faucet != 0 || g.Treasury != 0 {
+		t.Fatalf("%+v", g)
+	}
+	if e.send(key(9), claim(key(240), key(9))) == nil || e.send(owner, claim(key(240), owner)) == nil {
+		t.Fatal("claimed twice")
+	}
+	before := e.bal(owner)
+	e.must(key(9), &types.Faucet{})
+	e.must(owner, &types.Transfer{To: key(10).Addr, Amount: 1_000_000 * Coin})
+	e.block()
+	if e.bal(key(9)) != FaucetAmount || e.bal(key(10)) != 1_000_000*Coin || e.bal(owner) != before-FaucetAmount-1_000_000*Coin {
+		t.Fatal("starting chips and gifts must come from the owner")
+	}
+	if ps := e.c.Players(10); len(ps) != 3 || ps[0].Name != "Alice" { // Alice, 9 and 10
+		t.Fatalf("%+v", ps)
+	}
+	e.must(owner, &types.Transfer{To: key(11).Addr, Amount: e.bal(owner)})
+	if e.send(owner, &types.Faucet{}) == nil || e.send(key(12), &types.Faucet{}) == nil {
+		t.Fatal("faucet paid from an empty wallet")
+	}
+	e.block()
+	root := e.c.Info().Tip.StateRoot
+	e.c.Close()
+	e.open() // replay from disk
+	if i := e.c.Info(); i.Tip.StateRoot != root || i.Globals.Owner != owner.Addr || e.c.Verify() != nil {
+		t.Fatal("owner lost on restart")
+	}
+}
+
+func TestNoOwnerKeyMeansNoOwner(t *testing.T) {
+	gen := NewGenesis("test", t0, key(250).Pub, key(251).Pub, nil)
+	c, err := Open(t.TempDir(), gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.SubmitWith(key(1), &types.ClaimOwner{}, t0); err == nil {
+		t.Fatal("claimed a chain without an owner key")
 	}
 }
 
 func TestFaucet(t *testing.T) {
 	e := newEnv(t)
 	k := key(9)
+	e.must(key(230), claim(key(240), key(230)))
 	e.must(k, &types.Faucet{})
 	e.block()
 	if e.bal(k) != FaucetAmount || e.send(k, &types.Faucet{}) == nil {
 		t.Fatal("faucet amount or holding rule")
 	}
-	e.must(k, &types.Transfer{To: key(1).Addr, Amount: FaucetAmount})
+	if e.send(k, &types.Transfer{To: key(1).Addr, Amount: 1}) == nil {
+		t.Fatal("starting chips were sent on")
+	}
+	e.must(key(1), &types.Transfer{To: k.Addr, Amount: 50 * Coin})
+	e.must(k, &types.Transfer{To: key(1).Addr, Amount: 50 * Coin}) // above the starting chips
 	e.block()
 	if e.send(k, &types.Faucet{}) == nil {
 		t.Fatal("cooldown ignored")
@@ -152,7 +241,9 @@ func TestFaucet(t *testing.T) {
 	for range 60 {
 		e.block()
 	}
-	e.must(k, &types.Faucet{})
+	if e.send(k, &types.Faucet{}) == nil {
+		t.Fatal("faucet paid an account that still has its chips")
+	}
 	// Chips on a table count as holdings.
 	e.must(k, &types.JoinTable{Table: 2, Seat: 0, BuyIn: 10_000 * Coin})
 	for range 62 {
@@ -253,11 +344,15 @@ func TestSupplyViolationRejected(t *testing.T) {
 // and a restart and a second node both arrive at the same root.
 func TestRandomTxs(t *testing.T) {
 	e := newEnv(t)
+	e.must(key(1), claim(key(240), key(1)))
 	follower, err := Open(t.TempDir(), e.gen)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer follower.Close()
+	for i := byte(3); i <= 30; i++ { // chips that may be sent on, unlike starting chips
+		e.must(key(1), &types.Transfer{To: key(i).Addr, Amount: 20_000 * Coin})
+	}
 	r := rand.New(rand.NewPCG(1, 2))
 	accepted, rejected := 0, 0
 	for i := range 400 {
@@ -273,7 +368,7 @@ func TestRandomTxs(t *testing.T) {
 			case 0, 1:
 				p = &types.Transfer{To: key(byte(1 + r.IntN(40))).Addr, Amount: amt}
 			case 2:
-				p = &types.SetName{Name: string([]byte{'n', 'm', byte('a' + r.IntN(8))})}
+				p = &types.SetName{Name: string([]byte{'n', 'm', byte('a' + r.IntN(8)), byte('a' + r.IntN(8))})}
 			case 3:
 				p = &types.Faucet{}
 			case 4:

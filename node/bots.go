@@ -14,7 +14,7 @@ import (
 	"github.com/sandisamp/blockchain-tut/types"
 )
 
-// Personas are the built-in opponents. All are funded at genesis, so -bots can change later.
+// Personas are the built-in opponents. All are funded when the owner claims the game, so -bots can change later.
 var personas = []struct {
 	name  string
 	style bot.Style
@@ -29,12 +29,10 @@ var personas = []struct {
 	{"Ingrid_V", bot.Style{Tight: 80, Aggression: 65, Bluff: 25}},
 	{"Bishop", bot.Style{Tight: 65, Aggression: 45, Bluff: 15}},
 	{"Mirabelle", bot.Style{Tight: 50, Aggression: 50, Bluff: 30}},
-	{"Silas_Crane", bot.Style{Tight: 90, Aggression: 70, Bluff: 20}},
-	{"Juno", bot.Style{Tight: 40, Aggression: 85, Bluff: 55}},
 }
 
 const (
-	MaxBots     = 12
+	MaxBots     = 10
 	botBankroll = 500_000 * chain.Coin
 )
 
@@ -59,7 +57,8 @@ type botSeat struct {
 // Dealer.Hole for the bot's own address, exactly what the owner of that key would receive.
 type Bots struct {
 	all    []botPlayer
-	n      int // active
+	n      int  // active
+	funded bool // the owner exists and has paid the bots
 	c      *chain.Chain
 	d      *Dealer
 	rng    *rand.Rand
@@ -125,6 +124,11 @@ func (b *Bots) roster(tables []*poker.Table) map[uint64][]int {
 
 // Step runs from one goroutine, which also keeps each bot's nonces in order.
 func (b *Bots) Step(nowMs uint64) {
+	if !b.funded {
+		if b.funded = !b.c.Info().Globals.Owner.IsZero(); !b.funded {
+			return
+		}
+	}
 	tables := b.c.Tables()
 	roster := b.roster(tables)
 	for _, t := range tables {
@@ -196,7 +200,9 @@ func (b *Bots) manage(t *poker.Table, roster []int, nowMs uint64) {
 			}
 			acc, _, _ := b.c.Account(b.all[i].key.Addr)
 			buy := min(t.BigBlind*(70+b.rng.Uint64N(100)), t.MaxBuyIn, acc.Balance/chain.Coin*chain.Coin)
-			if buy < t.MinBuyIn {
+			need := max(t.MinBuyIn, t.ReturnMin(b.all[i].key.Addr, b.c.ClockAt(nowMs)))
+			buy = min(max(buy, need), acc.Balance)
+			if buy < need {
 				b.idle[at] = nowMs + 15_000
 				if acc.Balance+acc.Escrow < chain.FaucetMaxHolding {
 					b.submit(i, &types.Faucet{}, nowMs)

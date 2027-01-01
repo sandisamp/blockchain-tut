@@ -171,12 +171,8 @@ func (d *Dealer) Step(c *chain.Chain, nowMs uint64, mayStart func(*poker.Table) 
 		}
 		old.dueMs = nowMs + 400 // retry interval if this submission does not get included
 		d.jobs[t.ID] = old
-		p := d.payload(t, clock)
-		if p == nil {
-			continue
-		}
-		if _, err := c.SubmitWith(d.key, p, nowMs); err != nil {
-			log.Printf("dealer: table %d hand %d %s: %v", t.ID, j.hand, p.Type(), err)
+		if err := c.SubmitForTable(d.key, t.ID, nowMs, d.payload); err != nil {
+			log.Printf("dealer: table %d hand %d: %v", t.ID, j.hand, err)
 		}
 	}
 	if len(d.jobs) > 2*len(tables)+16 {

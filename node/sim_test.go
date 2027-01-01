@@ -1,6 +1,7 @@
 package node
 
 import (
+	"errors"
 	"math/rand/v2"
 	"testing"
 
@@ -23,6 +24,7 @@ type sim struct {
 	proposer *crypto.Key
 	dkey     *crypto.Key
 	bots     *Bots
+	rooms    *rooms
 	now      uint64
 	dealing  bool
 	onBlock  func(*types.Block)
@@ -34,19 +36,30 @@ func tkey(n byte) *crypto.Key { return crypto.KeyFromSeed([32]byte{n, 7}) }
 func newSim(t *testing.T, seed uint64) *sim {
 	s := &sim{t: t, dir: t.TempDir(), proposer: tkey(200), dkey: tkey(201), now: 1_700_000_000_000, dealing: true,
 		rng: rand.New(rand.NewPCG(seed, 5))}
-	accts := botAccounts(botKeys([32]byte{3}))
+	var accts []chain.GenesisAccount
 	for i := byte(1); i <= 6; i++ {
 		accts = append(accts, chain.GenesisAccount{Address: tkey(i).Addr, Amount: 100_000 * coin})
 	}
 	s.gen = chain.NewGenesis("sim", s.now, s.proposer.Pub, s.dkey.Pub, accts)
+	s.gen.OwnerKey, s.gen.Bots = tkey(210).Pub, botAccounts(botKeys([32]byte{3}))
 	s.open(4)
+	s.must(tkey(211), claimFor("sim", tkey(210), tkey(211)))
+	s.step(1000)
 	t.Cleanup(func() { s.c.Close() })
 	return s
 }
 
+func claimFor(chainID string, claimKey, who *crypto.Key) *types.ClaimOwner {
+	return &types.ClaimOwner{Proof: claimKey.Sign(crypto.OwnerClaimHash(chainID, who.Addr))}
+}
+
 func (s *sim) open(bots int) {
 	s.t.Helper()
-	c, err := chain.Open(s.dir, s.gen)
+	var err error
+	if s.rooms, err = openRooms(s.dir, s.gen.Hash()); err != nil {
+		s.t.Fatal(err)
+	}
+	c, err := chain.OpenJournal(s.dir, s.gen, s.rooms.record)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -373,6 +386,12 @@ func TestSimulation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	for h := uint64(1); h <= s.c.Info().Tip.Height; h++ { // the owner's claim
+		raw, err := s.c.RawBlock(h)
+		if err := errors.Join(err, f.Import(raw, s.now)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var txs int
 	var maxTables int
 	s.onBlock = func(b *types.Block) {

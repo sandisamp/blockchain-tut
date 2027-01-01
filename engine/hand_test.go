@@ -155,7 +155,7 @@ func TestHeadsUpOrder(t *testing.T) {
 }
 
 func TestThreeHandedOrder(t *testing.T) {
-	h, err := NewHand(Config{5, 10, 7}, []PlayerIn{{7, 100}, {2, 100}, {4, 100}}) // unordered, gaps
+	h, err := NewHand(Config{SmallBlind: 5, BigBlind: 10, Button: 7}, []PlayerIn{{7, 100}, {2, 100}, {4, 100}}) // unordered, gaps
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,17 +506,17 @@ func TestNewHandValidation(t *testing.T) {
 		cfg Config
 		in  []PlayerIn
 	}{
-		"no players":       {Config{5, 10, 0}, nil},
-		"one player":       {Config{5, 10, 0}, two[:1]},
-		"zero small blind": {Config{0, 10, 0}, two},
-		"blinds reversed":  {Config{10, 5, 0}, two},
-		"button not dealt": {Config{5, 10, 2}, two},
-		"zero stack":       {Config{5, 10, 0}, []PlayerIn{{0, 100}, {1, 0}}},
-		"duplicate seat":   {Config{5, 10, 0}, []PlayerIn{{0, 100}, {0, 100}}},
-		"negative seat":    {Config{5, 10, 0}, []PlayerIn{{0, 100}, {-1, 100}}},
-		"huge seat":        {Config{5, 10, 0}, []PlayerIn{{0, 100}, {MaxPlayers, 100}}},
-		"overflow":         {Config{5, 10, 0}, []PlayerIn{{0, math.MaxUint64}, {1, 1}}},
-		"too many":         {Config{5, 10, 0}, make([]PlayerIn, MaxPlayers+1)},
+		"no players":       {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, nil},
+		"one player":       {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, two[:1]},
+		"zero small blind": {Config{SmallBlind: 0, BigBlind: 10, Button: 0}, two},
+		"blinds reversed":  {Config{SmallBlind: 10, BigBlind: 5, Button: 0}, two},
+		"button not dealt": {Config{SmallBlind: 5, BigBlind: 10, Button: 2}, two},
+		"zero stack":       {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, []PlayerIn{{0, 100}, {1, 0}}},
+		"duplicate seat":   {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, []PlayerIn{{0, 100}, {0, 100}}},
+		"negative seat":    {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, []PlayerIn{{0, 100}, {-1, 100}}},
+		"huge seat":        {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, []PlayerIn{{0, 100}, {MaxPlayers, 100}}},
+		"overflow":         {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, []PlayerIn{{0, math.MaxUint64}, {1, 1}}},
+		"too many":         {Config{SmallBlind: 5, BigBlind: 10, Button: 0}, make([]PlayerIn, MaxPlayers+1)},
 	} {
 		if h, err := NewHand(c.cfg, c.in); err == nil || h != nil {
 			t.Errorf("%s: accepted", name)
@@ -526,7 +526,7 @@ func TestNewHandValidation(t *testing.T) {
 
 func TestHugeAmounts(t *testing.T) {
 	const half = math.MaxUint64 / 2
-	h, err := NewHand(Config{1, math.MaxUint64, 0}, []PlayerIn{{0, half}, {1, half + 1}})
+	h, err := NewHand(Config{SmallBlind: 1, BigBlind: math.MaxUint64, Button: 0}, []PlayerIn{{0, half}, {1, half + 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestHugeAmounts(t *testing.T) {
 	g.runout("Ah As", "Kh Ks")
 	g.stacks(math.MaxUint64-1, 1)
 
-	h, err = NewHand(Config{1, 2, 0}, []PlayerIn{{0, half}, {1, half + 1}})
+	h, err = NewHand(Config{SmallBlind: 1, BigBlind: 2, Button: 0}, []PlayerIn{{0, half}, {1, half + 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,10 +1,13 @@
 import type { Account, Table } from '../types';
+import type { RoomRecord, RoomSummary } from '../ui/roomLog';
 import { signAuth, signRoomView } from '../wallet/codec';
 
 export interface BlockMsg { t: 'block'; height: number; hash: string; txCount: number; timestampMs: number; clockMs: number }
 export interface HoleMsg { t: 'hole'; table: number; handNo: number; seat: number; cards: [number, number]; salts: [string, string]; indexes: [number, number] }
+export interface HistoryMsg { t: 'history'; table: number; denied?: boolean; from: number; total: number; lines: RoomRecord[] }
 export type ServerMsg =
   | { t: 'hello'; chainId: string; challenge: string } | BlockMsg | { t: 'table'; table: Table } | { t: 'account'; account: Account }
+  | { t: 'rooms'; rooms: RoomSummary[] } | HistoryMsg
   | HoleMsg | { t: 'locked'; table: number } | { t: 'authed'; address: string } | { t: 'error'; error: string };
 
 export type ConnState = 'connecting' | 'open' | 'lost';
@@ -58,6 +61,10 @@ export class NodeSocket {
     if (this.table === table) return;
     this.table = table; this.room = roomSeed;
     if (table === null) this.send({ t: 'unsub' }); else this.sub();
+  }
+  askRooms(): void { this.send({ t: 'rooms' }); }
+  askHistory(table: number, roomSeed: Uint8Array | null, part: { after?: number; before?: number }): void {
+    if (this.hello) this.send({ t: 'history', table, ...part, ...(roomSeed ? { room: signRoomView(roomSeed, this.hello.chainId, table, this.hello.challenge) } : {}) });
   }
   private sub(): void {
     if (this.table === null || !this.hello) return;

@@ -5,10 +5,10 @@ import type { ConnState, HoleMsg } from '../net/socket';
 import type { Vault } from '../wallet/vault';
 import type { LogHand } from './handLog';
 
-export type Drawer = 'account' | 'explorer' | 'history' | 'fairness' | 'settings';
+export type Drawer = 'account' | 'explorer' | 'history' | 'fairness' | 'settings' | 'help';
 export type Dialog =
   | { kind: 'buyin'; table: TableSummary; seat: number } | { kind: 'createTable' }
-  | { kind: 'room'; table: TableSummary; then: 'watch' | 'join'; seat: number } | { kind: 'invite' } | { kind: 'transfer' } | { kind: 'recovery' }
+  | { kind: 'room'; table: TableSummary; then: 'watch' | 'join'; seat: number } | { kind: 'invite' } | { kind: 'transfer'; to?: string } | { kind: 'claimOwner' } | { kind: 'recovery' }
   | { kind: 'topup' } | { kind: 'leave' } | { kind: 'rename' } | { kind: 'forget' };
 export interface Toast { id: number; tone: 'info' | 'good' | 'bad'; text: string }
 export interface Settings { view: '2d' | '3d' | null; quality: Quality | null; volume: number; muted: boolean; ambience: boolean }
@@ -68,6 +68,8 @@ export function toast(text: string, tone: Toast['tone'] = 'info'): void {
 export const dismiss = (id: number): void => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 
 export const mySeatAt = (t: Table | null, address: string | undefined): Seat | null => (address ? t?.seats.find((s) => s?.address === address) ?? null : null);
+/** True when the open account owns the game. */
+export const useIsOwner = (): boolean => useStore((s) => !!s.vault && s.status?.owner === s.vault.address);
 export const useMySeat = (): Seat | null => useStore((s) => mySeatAt(s.table, s.vault?.address));
 export const actionKey = (t: Table): string => `${t.id}:${t.hand?.handNo}:${t.hand?.seq}`;
 /** My cards for the hand on the table, if they belong to it. */

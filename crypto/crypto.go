@@ -27,6 +27,10 @@ const (
 	DomainDeckRNG  = "p2pchip/deck/v1"
 	DomainDeckSalt = "p2pchip/salt/v1"
 	DomainBotKey   = "p2pchip/botkey/v1"
+
+	DomainOwnerKey   = "p2pchip/ownerkey/v1"
+	DomainOwnerMail  = "p2pchip/ownermail/v1"
+	DomainOwnerClaim = "p2pchip/ownerclaim/v1"
 )
 
 type Hash [32]byte

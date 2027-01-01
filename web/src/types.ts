@@ -3,7 +3,7 @@ export type Amount = string;
 export interface Account { address: string; name: string; balance: Amount; escrow: Amount; nonce: number; nextNonce: number; faucetReadyAtMs: number }
 export interface TableSummary { id: number; name: string; smallBlind: Amount; bigBlind: Amount; maxSeats: number; minBuyIn: Amount; maxBuyIn: Amount; turnMs: number; seated: number; handNo: number; creator: string; /** set for private tables */ room?: { key: string; salt: string } | null }
 export interface Seat { seat: number; address: string; name: string; stack: Amount; sittingOut: boolean; leaving: boolean; isBot: boolean }
-export type LastAction = { kind: 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'sb' | 'bb'; amount: Amount };
+export type LastAction = { kind: 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'sb' | 'bb' | 'post'; amount: Amount };
 export interface HandPlayer { seat: number; stack: Amount; streetBet: Amount; committed: Amount; folded: boolean; allIn: boolean; lastAction: LastAction | null }
 export interface Legal { canCheck: boolean; callAmount: Amount; canRaise: boolean; minRaiseTo: Amount; maxRaiseTo: Amount }
 export interface Hand {

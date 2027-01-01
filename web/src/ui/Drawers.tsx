@@ -5,11 +5,13 @@ import { chainNow } from '../net/clock';
 import { Amount, Btn, CopyBtn, IconBtn, MiniCard, Toggle } from './common';
 import { ago, big, chips, clean, short, shortAddress, shortHash, UNIT, who } from './format';
 import { claimFaucet, lock, proveHole, refreshBlocks, refreshStatus } from './game';
+import { HelpPane } from './Help';
+import { History } from './History';
 import { I } from './icons';
 import { getScene, switchView } from './sceneHost';
-import { changeSettings, myHole, set, useStore, type Drawer } from './store';
+import { changeSettings, myHole, set, useIsOwner, useStore, type Drawer } from './store';
 
-const TITLES: Record<Drawer, string> = { account: 'Account', explorer: 'The chain', history: 'Hand history', fairness: 'Fair dealing', settings: 'Settings' };
+const TITLES: Record<Drawer, string> = { account: 'Account', explorer: 'The chain', history: 'History', fairness: 'Fair dealing', settings: 'Settings', help: 'Help' };
 
 export function Drawers() {
   const d = useStore((s) => s.drawer);
@@ -22,30 +24,49 @@ export function Drawers() {
   return (
     <aside className="drawer" aria-label={TITLES[d]} key={d}>
       <header><h2>{TITLES[d]}</h2><IconBtn label="Close" onClick={() => set({ drawer: null })}><I.close /></IconBtn></header>
-      <div className="drawer-body">{d === 'account' ? <AccountPane /> : d === 'explorer' ? <Explorer /> : d === 'history' ? <History /> : d === 'fairness' ? <FairnessPane /> : <SettingsPane />}</div>
+      <div className="drawer-body">{d === 'account' ? <AccountPane /> : d === 'explorer' ? <Explorer /> : d === 'history' ? <History /> : d === 'fairness' ? <FairnessPane /> : d === 'help' ? <HelpPane /> : <SettingsPane />}</div>
     </aside>
   );
 }
 
 function AccountPane() {
   const a = useStore((s) => s.account), vault = useStore((s) => s.vault);
+  const owner = useIsOwner(), unowned = useStore((s) => s.status?.owner === '');
   const [busy, setBusy] = useState(false);
   if (!vault) return null;
   const total = big(a?.balance) + big(a?.escrow);
   const wait = Math.ceil(((a?.faucetReadyAtMs ?? 0) - chainNow()) / 1000);
   return (
     <>
-      <div className="acct-name"><b>{who(a?.name || vault.name, vault.address)}</b><Btn tone="quiet" onClick={() => set({ dialog: { kind: 'rename' } })}>Rename</Btn></div>
+      <div className="acct-name"><b>{who(a?.name || vault.name, vault.address)}{owner && <span className="badge">Owner</span>}</b><Btn tone="quiet" onClick={() => set({ dialog: { kind: 'rename' } })}>Rename</Btn></div>
       <p className="acct-balance num">{a ? chips(a.balance) : '–'}<span>p2pCHIP</span></p>
       {big(a?.escrow) > 0n && <p className="dimmer"><Amount v={a?.escrow} /> in play at tables</p>}
       <div className="row"><Btn tone="brass" onClick={() => set({ dialog: { kind: 'transfer' } })} disabled={big(a?.balance) === 0n}>Send</Btn>
-        {a && total < 100n * UNIT && <Btn busy={busy} disabled={wait > 0} onClick={() => { setBusy(true); void claimFaucet().finally(() => setBusy(false)); }}>{wait > 0 ? `Claim in ${wait} s` : 'Claim 10,000 p2pCHIP'}</Btn>}</div>
+        {a && !owner && !unowned && total < 100n * UNIT && <Btn busy={busy} disabled={wait > 0} onClick={() => { setBusy(true); void claimFaucet().finally(() => setBusy(false)); }}>{wait > 0 ? `Claim in ${wait} s` : 'Claim 10,000 p2pCHIP'}</Btn>}</div>
+      {owner && <Players />}
+      {unowned && <section className="pane"><h3>Game owner</h3><p>Nobody owns this game yet. Starting chips and bots arrive once the owner has set up.</p><Btn onClick={() => set({ dialog: { kind: 'claimOwner' } })}>Owner setup</Btn></section>}
       <section className="pane"><h3>Address</h3><div className="addr"><code>{vault.address}</code><CopyBtn text={vault.address} label="Copy address" /></div></section>
       <section className={`pane ${vault.backedUp ? '' : 'urge'}`}><h3>Recovery key</h3>
         <p>{vault.backedUp ? 'Saved. You can view it again with your password.' : 'This browser holds the only copy of your key. Save it now, or a cleared browser loses the account.'}</p>
         <Btn tone={vault.backedUp ? 'plain' : 'brass'} onClick={() => set({ dialog: { kind: 'recovery' } })}>{vault.backedUp ? 'Show key' : 'Save recovery key'}</Btn></section>
       <div className="row end"><Btn tone="quiet" onClick={lock}>Lock</Btn><Btn tone="quiet" onClick={() => set({ dialog: { kind: 'forget' } })}>Remove from this browser</Btn></div>
     </>
+  );
+}
+
+/** The owner's list of people, to hand out chips from the owner's wallet. */
+function Players() {
+  const [list, setList] = useState<Account[] | null>(null); const [q, setQ] = useState('');
+  const mine = useStore((s) => s.account?.balance); // moves when someone signs up or is paid
+  useEffect(() => { api.players().then(setList).catch(() => setList((l) => l ?? [])); }, [mine]);
+  const found = list?.filter((a) => `${a.name} ${a.address}`.toLowerCase().includes(q.trim().toLowerCase())) ?? [];
+  return (
+    <section className="pane"><h3>Give chips to players</h3>
+      <p>New players get their first 10,000 p2pCHIP from your wallet automatically.</p>
+      {!!list?.length && <input className="find" aria-label="Find a player" placeholder="Find a player" value={q} onChange={(e) => setQ(e.target.value)} spellCheck={false} />}
+      {list && !found.length && <p className="dimmer">{list.length ? 'No player matches.' : 'Nobody has signed up yet.'}</p>}
+      <ul className="people">{found.slice(0, 100).map((a) => <li key={a.address}><span className="rname">{who(a.name, a.address)}</span><b className="num">{chips(big(a.balance) + big(a.escrow), 0)}</b><Btn onClick={() => set({ dialog: { kind: 'transfer', to: a.address } })}>Give</Btn></li>)}</ul>
+    </section>
   );
 }
 
@@ -75,7 +96,7 @@ function Explorer() {
       <dl className="stats">
         <div><dt>Height</dt><dd className="num">{n(st?.height)}</dd></div>
         <div><dt>Supply</dt><dd className="num">{st ? short(st.supply) : '–'}</dd></div>
-        <div><dt>Left in faucet</dt><dd className="num">{st ? short(st.faucetRemaining) : '–'}</dd></div>
+        <div><dt>For new players</dt><dd className="num">{st ? short(st.faucetRemaining) : '–'}</dd></div>
         <div><dt>State root</dt><dd className="mono" title={root}>{root ? root.slice(0, 10) : '–'}</dd></div>
       </dl>
       <div className="seg" role="tablist">{(['blocks', 'players'] as const).map((x) => <button type="button" key={x} role="tab" aria-selected={tab === x} onClick={() => setTab(x)}>{x === 'blocks' ? 'Blocks' : 'Richest players'}</button>)}</div>
@@ -91,16 +112,6 @@ function Explorer() {
       )}
     </>
   );
-}
-
-function History() {
-  const log = useStore((s) => s.log);
-  if (!log.length) return <p className="empty">Hands you watch or play show up here.</p>;
-  return <>{log.map((l) => (
-    <section className="hand" key={`${l.tableId}:${l.handNo}`}><h3 className="num">Hand {n(l.handNo)}</h3>
-      {l.lines.map((x, i) => <p key={i} className={`${x.strong ? 'strong' : ''} ${x.cards && !x.text.includes(' ') ? 'street' : ''}`}>{x.text}{x.cards && <span className="best">{x.cards.map((c) => <MiniCard key={c} card={c} />)}</span>}</p>)}
-    </section>
-  ))}</>;
 }
 
 export function useFairness() {

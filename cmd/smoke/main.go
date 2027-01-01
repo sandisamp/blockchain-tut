@@ -363,8 +363,8 @@ func run() error {
 		ps = append(ps, p)
 	}
 	log.Printf("accounts %s and %s funded", ps[0].name, ps[1].name)
-	if err := ps[0].do(&types.Transfer{To: ps[1].key.Addr, Amount: 500 * coin}); err != nil {
-		return err
+	if _, err := ps[0].send(&types.Transfer{To: ps[1].key.Addr, Amount: 500 * coin}); err == nil {
+		return errors.New("starting chips could be sent to another account")
 	}
 
 	id := *join

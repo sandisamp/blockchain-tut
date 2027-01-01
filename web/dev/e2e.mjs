@@ -4,7 +4,7 @@
 //   node dev/e2e.mjs --url http://host:port  something already running
 // Options: --out DIR (screenshots), --hands N, --size 1440x900, --scene 3d
 import { spawn, execSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,11 +20,12 @@ let playwright;
 for (const root of [web, execSync('npm root -g').toString().trim()]) { try { playwright = createRequire(join(root, 'x.js'))('playwright'); break; } catch { /* next */ } }
 if (!playwright) { console.error('playwright is not installed'); process.exit(2); }
 
-const cleanup = [];
+const cleanup = []; let ownerCodeFile = null;
 let url = args.url;
 if (!url) {
   const tmp = mkdtempSync(join(tmpdir(), 'p2p-e2e-'));
   cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
+  if (args.node) ownerCodeFile = join(tmp, 'chain/owner.code');
   const port = 18650 + Math.floor(Math.random() * 200);
   const child = args.node
     ? spawn(resolve(args.node), ['-http', `127.0.0.1:${port}`, '-data', join(tmp, 'chain'), '-bots', '6', '-tx-rate', '100'], { stdio: 'ignore' })
@@ -41,7 +42,7 @@ if (!url) {
 }
 url = url.replace(/\/$/, '');
 
-const browser = await playwright.chromium.launch();
+const browser = await playwright.chromium.launch({ channel: process.env.P2P_BROWSER || undefined }); // P2P_BROWSER=chrome uses the installed Chrome
 cleanup.unshift(() => browser.close());
 const context = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-read', 'clipboard-write'] });
 const page = await context.newPage();
@@ -62,7 +63,43 @@ const amount = (s) => Number(String(s).replace(/[^\d.]/g, ''));
 const name = `Tess_${Math.random().toString(36).slice(2, 7)}`;
 const password = 'correct horse battery';
 
+// On an own Go node the game has no owner yet: someone signs up too early, then the owner arrives.
+async function ownerSetup() {
+  const open = async () => { const p = await (await browser.newContext({ viewport: { width, height } })).newPage(); p.on('pageerror', (e) => problems.push(`owner page error: ${e.message}`)); await p.goto(`${url}/?scene=2d`); await p.getByLabel('Player name').waitFor({ timeout: 60_000 }); return p; };
+  const [early, own] = await Promise.all([open(), open()]);
+  const fill = async (p, who) => { await p.getByLabel('Player name').fill(who); await p.getByLabel('Password', { exact: true }).fill(password); };
+  const wallet = (p, re) => p.waitForFunction((r) => new RegExp(r).test(document.querySelector('.acct b')?.textContent ?? ''), re, { timeout: 20_000 });
+  await fill(early, 'Early_Bird'); await btn('Create account', early).click();
+  await early.locator('.toast', { hasText: 'has not opened the game' }).waitFor({ timeout: 15_000 });
+  check((await (await fetch(`${url}/api/tables`)).json()).tables.every((t) => t.seated === 0), 'no chips and no bots before there is an owner');
+  await fill(own, 'The_Owner');
+  await own.getByLabel('Email').fill('Sandisamp@gmail.com');
+  await own.getByLabel('Owner setup code').fill('AAAAA-AAAAA-AAAAA-AAAAA'); await btn('Create account', own).click();
+  await own.getByText('do not match').waitFor();
+  await own.getByLabel('Owner setup code').fill(readFileSync(ownerCodeFile, 'utf8').trim());
+  if (out) await own.screenshot({ path: join(out, '00-owner-signup.png') });
+  await btn('Create account', own).click();
+  await wallet(own, '^8[45],\\d{3},\\d{3}'); // 90M less 10 bots with 500K each
+  check(true, 'the owner signed up with email and code and holds the pool');
+  await wallet(early, '^10,000$');
+  check(true, 'the early player got starting chips from the owner without doing anything');
+  await btn('Account, balance', own).click();
+  const row = own.locator('.people li', { hasText: 'Early_Bird' }); await row.waitFor({ timeout: 10_000 });
+  await row.getByRole('button', { name: 'Give' }).click();
+  await own.getByRole('dialog').getByLabel('Amount').fill('1234567'); await btn('Continue', own).click();
+  await own.getByRole('dialog').getByRole('button', { name: 'Send' }).click();
+  await wallet(early, '^1,244,567$');
+  if (out) await own.screenshot({ path: join(out, '00-owner-account.png') });
+  check(true, 'the owner gave a player 1,234,567');
+  const rich = (await (await fetch(`${url}/api/richlist`)).json()).accounts;
+  check(rich.filter((a) => a.isBot).length === 10, '10 bots were funded');
+  const late = await open(); await late.getByLabel('Email').fill('sandisamp@gmail.com'); await late.getByText('already exists').waitFor();
+  check(true, 'nobody can become a second owner');
+  for (const p of [early, own, late]) await p.context().close();
+}
+
 async function run() {
+  if (ownerCodeFile) await ownerSetup();
   await page.goto(`${url}/?scene=${args.scene === '3d' ? '3d' : '2d'}`);
   await page.getByLabel('Player name').waitFor({ timeout: 60_000 });
   await page.waitForTimeout(1000);
@@ -106,6 +143,13 @@ async function run() {
   await btn('Sit down').click();
   await page.locator('.me-stack').waitFor({ timeout: 15_000 });
   check(amount(await page.locator('.me-stack').textContent()) > 0, 'seated with chips');
+
+  await btn('Help and odds').click();
+  await page.locator('.ranks li').nth(9).waitFor();
+  await page.locator('.odds-stats').waitFor({ timeout: 60_000 }); await page.waitForTimeout(400); await shot('03b-help');
+  const odds = (await page.locator('.odds-stats dd').allTextContents()).map(amount);
+  check(Math.abs(odds.reduce((a, b) => a + b, 0) - 100) <= 2, `help shows hand ranks and my chances: ${odds.join(' / ')}`);
+  await btn('Close').click();
 
   let played = 0, turns = 0, verified = false, lastBanner = '', raised = false, shotTurn = false, shotWait = false;
   const end = Date.now() + 40_000 + wantHands * 45_000;
@@ -270,6 +314,23 @@ async function run() {
     if (out) await guest.screenshot({ path: join(out, `23-phone-${w}.png`) });
     const cut = await guest.evaluate(() => [...document.querySelectorAll('.topbar button, .dock, .dock button, .plate, .pot')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.left < 0 || r.top < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1); }).map((e) => e.className));
     check(cut.length === 0, `phone at ${w}x${h}: everything is on the screen ${cut}`);
+  }
+  if (args.node) { // the private game has its own complete history; the mock keeps none
+    for (let i = 0; i < 40 && !(await page.locator('.dock.turn .c-fold:not(:disabled)').count()) && !(await guest.locator('.dock.turn .c-fold:not(:disabled)').count()); i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(400);
+    const host = await page.locator('.dock.turn .c-fold').count() > 0;
+    await (host ? page.locator('.dock.turn .c-fold').click() : guest.locator('.dock.turn .c-fold').tap());
+    await page.locator('.topbar').getByRole('button', { name: 'Hand history' }).click();
+    await page.locator('.hand p', { hasText: 'folds' }).first().waitFor({ timeout: 15_000 });
+    await page.locator('.hand p', { hasText: 'Result:' }).first().waitFor({ timeout: 15_000 });
+    const text = await page.locator('.hands').textContent();
+    check(/opened the room/.test(text) && (text.match(/sits down/g) ?? []).length === 2 && /small blind/.test(text) && !/Doc_|Marlowe|Vesper/.test(text), 'the private game has its own full history');
+    await page.waitForTimeout(300); await shot('24-room-history');
+    const [file] = await Promise.all([page.waitForEvent('download'), btn('Save as text').click()]);
+    check(/Hand 1\n.*Dealt in/s.test(readFileSync(await file.path(), 'utf8')), 'the history can be saved as a text file');
+    await btn('All private games').click(); await page.locator('.games li', { hasText: 'Back Room' }).waitFor(); await shot('25-private-games');
+    check(await page.locator('.games li').count() === 1, 'only private games are listed');
+    await btn('Close').click();
   }
   await btn('Menu', guest).tap(); await btn('Stand up', guest).tap();
   await guestCtx.close();

@@ -230,13 +230,18 @@ func (h *hub) mayWatch(c *client, t *poker.Table, proof string) bool {
 	if t.Room == nil || (c.authed != nil && t.SeatOf(*c.authed) >= 0) {
 		return true
 	}
+	return h.provesRoom(c, t.ID, t.Room.Key, proof)
+}
+
+// provesRoom checks a view proof, made with the room password for this connection.
+func (h *hub) provesRoom(c *client, table uint64, key crypto.PubKey, proof string) bool {
 	var sig crypto.Sig
 	b, err := hex.DecodeString(proof)
 	if err != nil || len(b) != len(sig) {
 		return false
 	}
 	copy(sig[:], b)
-	return crypto.Verify(t.Room.Key, crypto.RoomViewHash(h.n.chain.Genesis().ChainID, t.ID, c.challenge), sig)
+	return crypto.Verify(key, crypto.RoomViewHash(h.n.chain.Genesis().ChainID, table, c.challenge), sig)
 }
 
 func (h *hub) handle(c *client, data []byte) {
@@ -247,8 +252,18 @@ func (h *hub) handle(c *client, data []byte) {
 		PubKey  string `json:"pubkey"`
 		Sig     string `json:"sig"`
 		Room    string `json:"room"`
+		After   *int   `json:"after"`
+		Before  int    `json:"before"`
 	}
 	err := json.Unmarshal(data, &m)
+	switch { // these read files, so not under the hub lock
+	case err == nil && m.T == "rooms":
+		h.sendRooms(c)
+		return
+	case err == nil && m.T == "history":
+		h.sendHistory(c, m.Table, m.Room, m.After, m.Before)
+		return
+	}
 	// Snapshots are read and queued under the hub lock, so they cannot overtake or trail the
 	// updates that onBlock sends.
 	h.mu.Lock()

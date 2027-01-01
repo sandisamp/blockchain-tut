@@ -105,9 +105,10 @@ function PhoneMenu() {
           {seated && !me.sittingOut && item(<I.eye />, 'Stand up and watch', () => void standUp())}
           {seated && item(<I.plus />, 'Add chips', () => set({ dialog: { kind: 'topup' } }), null, inLiveHand(t, me) || big(me.stack) >= big(t?.maxBuyIn))}
           {atTable && t?.room && roomPassword(t.room) && item(<I.copy />, 'Invite players', () => set({ dialog: { kind: 'invite' } }))}
-          {atTable && item(<I.history />, 'Hand history', () => set({ drawer: 'history' }))}
+          {item(<I.history />, atTable ? 'Hand history' : 'Private game history', () => set({ drawer: 'history' }))}
           {item(<I.chain />, 'The chain', () => set({ drawer: 'explorer' }))}
           {item(s.settings.muted ? <I.mute /> : <I.sound />, s.settings.muted ? 'Turn sound on' : 'Mute', () => changeSettings({ muted: !s.settings.muted }))}
+          {item(<I.help />, 'Help and odds', () => set({ drawer: 'help' }))}
           {item(<I.settings />, 'Settings', () => set({ drawer: 'settings' }))}
           {item(<I.user />, 'Account', () => set({ drawer: 'account' }), <b className="num">{s.account ? chips(s.account.balance) : '–'}</b>)}
         </div>
@@ -143,9 +144,10 @@ function TopBar() {
         <ViewSwitch />
         {s.tableId !== null && <>
           <IconBtn label={state === 'verified' ? 'Fair dealing: cards verified' : 'Fair dealing'} className={`fair ${state}`} {...pressed('fairness')}>{state === 'verified' ? <I.shieldOk /> : <I.shield />}</IconBtn>
-          {!phone && <IconBtn label="Hand history" {...pressed('history')}><I.history /></IconBtn>}
         </>}
         {!phone && <>
+        <IconBtn label={s.tableId !== null ? 'Hand history' : 'Private game history'} {...pressed('history')}><I.history /></IconBtn>
+        <IconBtn label="Help and odds" {...pressed('help')}><I.help /></IconBtn>
         <IconBtn label="The chain" {...pressed('explorer')}><I.chain /></IconBtn>
         <IconBtn label={s.settings.muted ? 'Turn sound on' : 'Mute'} onClick={() => changeSettings({ muted: !s.settings.muted })}>{s.settings.muted ? <I.mute /> : <I.sound />}</IconBtn>
         <IconBtn label="Settings" {...pressed('settings')}><I.settings /></IconBtn>

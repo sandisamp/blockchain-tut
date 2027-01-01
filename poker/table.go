@@ -19,13 +19,15 @@ import (
 
 // Timing rules in chain-clock milliseconds.
 const (
-	HandGapMs       = 6_000   // from the end of a hand to the next deal
-	FirstHandMs     = 1_500   // from having two eligible players to the deal
-	AwayTurnMs      = 5_000   // turn time for a player who already timed out in this hand
-	DealerTimeoutMs = 30_000  // a hand is voided if the dealer owes cards for this long
-	SitOutLimitMs   = 5_000   // after the hand, a sitting-out player is paid out and the seat freed
-	BustedLimitMs   = 10_000  // same for a player with no chips, who can rebuy until then
-	EmptyTableMs    = 600_000 // an empty user-created table is deleted
+	HandGapMs       = 6_000     // from the end of a hand to the next deal
+	FirstHandMs     = 1_500     // from having two eligible players to the deal
+	AwayTurnMs      = 5_000     // turn time for a player who already timed out in this hand
+	DealerTimeoutMs = 30_000    // a hand is voided if the dealer owes cards for this long
+	SitOutLimitMs   = 5_000     // after the hand, a sitting-out player is paid out and the seat freed
+	BustedLimitMs   = 10_000    // same for a player with no chips, who can rebuy until then
+	EmptyTableMs    = 600_000   // an empty user-created table is deleted
+	ReturnMs        = 1_800_000 // how long a player who left must bring the same stack back
+	maxReturns      = 100       // remembered leavers per table
 	NoWake          = ^uint64(0)
 )
 
@@ -46,7 +48,17 @@ type Seat struct {
 	Leaving    bool           `json:"leaving"`
 	Away       bool           `json:"away"`     // timed out and has not acted since
 	AutoOut    bool           `json:"autoOut"`  // sitting out only because of a timeout: acting undoes it
-	OutSince   uint64         `json:"outSince"` // clock when SittingOut was set
+	OutSince   uint64         `json:"outSince"` // clock when first sat out since the last hand dealt in
+	Owes       bool           `json:"owes"`     // missed a hand or sat down mid-game: posts a big blind
+	Played     bool           `json:"played"`   // was dealt in since sitting down
+}
+
+// Return remembers the stack a player left with, so that leaving cannot be used to take
+// winnings off the table and carry on with a small stack.
+type Return struct {
+	Addr    crypto.Address `json:"addr"`
+	Stack   uint64         `json:"stack"`
+	UntilMs uint64         `json:"untilMs"`
 }
 
 type LastAction struct {
@@ -96,13 +108,20 @@ type Table struct {
 	HandNo     uint64         `json:"handNo"`    // of the last started hand, 0 = none
 	HandEndMs  uint64         `json:"handEndMs"`
 	NextHandMs uint64         `json:"nextHandMs"` // 0 = not scheduled
+	PausedNext uint64         `json:"pausedNext"` // NextHandMs when players last became too few, 0 = none
+	PausedMs   uint64         `json:"pausedMs"`   // clock of that moment
 	EmptyMs    uint64         `json:"emptyMs"`    // clock when the last seat emptied
 	Hand       *Hand          `json:"hand"`       // current or last hand
+	Returns    []Return       `json:"returns"`    // oldest first
+
+	events []Event // of a private table, since the last commit; not state
 }
 
 // Clone is a deep copy; committed tables are never mutated.
 func (t *Table) Clone() *Table {
 	c := *t
+	c.events = slices.Clip(c.events) // copies must not append into each other
+	c.Returns = slices.Clone(t.Returns)
 	c.Seats = make([]*Seat, len(t.Seats))
 	for i, s := range t.Seats {
 		if s != nil {
@@ -160,8 +179,10 @@ func New(id uint64, creator crypto.Address, p *types.CreateTable, clock uint64) 
 	case p.TurnMs < 5000 || p.TurnMs > 120000:
 		return nil, errors.New("turn time must be 5 to 120 seconds")
 	}
-	return &Table{ID: id, Name: p.Name, SmallBlind: p.SmallBlind, BigBlind: p.BigBlind, MinBuyIn: p.MinBuyIn,
-		MaxBuyIn: p.MaxBuyIn, TurnMs: p.TurnMs, Room: p.Room, Creator: creator, Seats: make([]*Seat, p.MaxSeats), Button: -1, EmptyMs: clock}, nil
+	t := &Table{ID: id, Name: p.Name, SmallBlind: p.SmallBlind, BigBlind: p.BigBlind, MinBuyIn: p.MinBuyIn,
+		MaxBuyIn: p.MaxBuyIn, TurnMs: p.TurnMs, Room: p.Room, Creator: creator, Seats: make([]*Seat, p.MaxSeats), Button: -1, EmptyMs: clock}
+	t.note(Event{Kind: "open", Seat: -1, Addr: creator, Text: p.Name})
+	return t, nil
 }
 
 func (t *Table) SeatOf(a crypto.Address) int {
@@ -204,8 +225,15 @@ func (t *Table) InHand(seat int) bool { return t.Hand.Live() && t.Hand.Index(sea
 // schedule keeps NextHandMs in step with the number of eligible players.
 func (t *Table) schedule(clock uint64) {
 	if t.Hand.Live() || len(t.Eligible()) < 2 {
+		if t.NextHandMs != 0 {
+			t.PausedNext, t.PausedMs = t.NextHandMs, clock
+		}
 		t.NextHandMs = 0
 		return
+	}
+	if t.NextHandMs == 0 && t.PausedNext != 0 && clock <= t.PausedMs+FirstHandMs {
+		// Leaving and coming straight back must not push the deal away again and again.
+		t.NextHandMs = max(t.PausedNext, clock)
 	}
 	if t.NextHandMs == 0 {
 		t.NextHandMs = clock + FirstHandMs
@@ -245,12 +273,41 @@ func (s *Seat) outLimit() uint64 {
 }
 
 func (s *Seat) sitOut(clock uint64) {
-	if !s.SittingOut {
-		s.SittingOut, s.OutSince = true, clock
+	if s.SittingOut {
+		return
+	}
+	s.SittingOut = true
+	if s.OutSince == 0 { // coming back without playing a hand does not restart the limit
+		s.OutSince = clock
 	}
 }
 
 // ---- player transactions ----
+
+// ReturnMin is the least a player who left recently must bring back, 0 if there is no such rule.
+func (t *Table) ReturnMin(a crypto.Address, clock uint64) uint64 {
+	for _, r := range t.Returns {
+		if r.Addr == a && clock < r.UntilMs {
+			return min(r.Stack, t.MaxBuyIn)
+		}
+	}
+	return 0
+}
+
+// remember notes the stack of a player who played here and is leaving.
+func (t *Table) remember(s *Seat, clock uint64) {
+	if !s.Played {
+		return // an earlier entry stays in force
+	}
+	t.Returns = slices.DeleteFunc(t.Returns, func(r Return) bool { return r.Addr == s.Addr || clock >= r.UntilMs })
+	if s.Stack <= t.MinBuyIn {
+		return
+	}
+	if len(t.Returns) >= maxReturns {
+		t.Returns = slices.Delete(t.Returns, 0, 1)
+	}
+	t.Returns = append(t.Returns, Return{s.Addr, s.Stack, clock + ReturnMs})
+}
 
 func (t *Table) Join(b Bank, a crypto.Address, seat uint8, buyIn, clock uint64) error {
 	if t.SeatOf(a) >= 0 {
@@ -258,6 +315,9 @@ func (t *Table) Join(b Bank, a crypto.Address, seat uint8, buyIn, clock uint64) 
 	}
 	if buyIn < t.MinBuyIn || buyIn > t.MaxBuyIn {
 		return errors.New("buy-in is outside the table's limits")
+	}
+	if need := t.ReturnMin(a, clock); buyIn < need {
+		return fmt.Errorf("you left here recently with more chips: bring at least %d.%06d, or come back 30 minutes after leaving", need/1_000_000, need%1_000_000)
 	}
 	i := int(seat)
 	if seat == types.AnySeat {
@@ -274,7 +334,8 @@ func (t *Table) Join(b Bank, a crypto.Address, seat uint8, buyIn, clock uint64) 
 	if err := b.ToEscrow(a, buyIn); err != nil {
 		return err
 	}
-	t.Seats[i] = &Seat{Addr: a, Stack: buyIn}
+	t.Seats[i] = &Seat{Addr: a, Stack: buyIn, Owes: t.HandNo > 0}
+	t.noteSeat("join", i, buyIn)
 	t.schedule(clock)
 	return nil
 }
@@ -298,6 +359,7 @@ func (t *Table) Leave(b Bank, a crypto.Address, clock uint64) error {
 		return nil
 	}
 	s.Leaving = true
+	t.noteSeat("leaving", i, 0)
 	if e := t.Hand.E; e.Phase == engine.PhaseBetting && e.ToAct == i {
 		return t.fold(b, clock)
 	}
@@ -321,8 +383,13 @@ func (t *Table) SetSitOut(a crypto.Address, out bool, clock uint64) error {
 	case s.Stack == 0:
 		return errors.New("no chips: top up first")
 	default:
-		s.SittingOut, s.Away, s.AutoOut, s.OutSince = false, false, false, 0
+		s.SittingOut, s.Away, s.AutoOut = false, false, false
 	}
+	kind := "back"
+	if out {
+		kind = "sitout"
+	}
+	t.noteSeat(kind, i, 0)
 	t.schedule(clock)
 	return nil
 }
@@ -352,6 +419,7 @@ func (t *Table) TopUp(b Bank, a crypto.Address, amount, clock uint64) error {
 		s.SittingOut, s.Away, s.AutoOut, s.OutSince = false, false, false, 0
 	}
 	s.Stack += amount
+	t.noteSeat("topup", i, amount)
 	t.schedule(clock)
 	return nil
 }
@@ -398,6 +466,12 @@ func (t *Table) Act(b Bank, a crypto.Address, x *types.Action, clock uint64) err
 		}
 		h.Last[k] = LastAction{kind, x.Amount}
 	}
+	paid := h.Last[k].Amount
+	if h.Last[k].Kind == "call" {
+		paid = legal.CallAmount
+	}
+	// The hand may be over by now, so its number is given explicitly.
+	t.note(Event{Kind: h.Last[k].Kind, Hand: h.No, Seat: seat, Addr: a, Amount: paid, AllIn: h.E.Players[k].AllIn})
 	return t.advance(b, clock)
 }
 
@@ -427,14 +501,23 @@ func (t *Table) StartHand(x *types.DealStart, clock uint64) error {
 	}
 	h := &Hand{No: x.Hand, Commitments: slices.Clone(x.Commitments), Last: make([]LastAction, len(el))}
 	in := make([]engine.PlayerIn, len(el))
+	var posts []int
 	for k, i := range el {
 		s := t.Seats[i]
 		in[k] = engine.PlayerIn{Seat: i, Stack: s.Stack}
 		h.Addrs = append(h.Addrs, s.Addr)
 		h.Start = append(h.Start, s.Stack)
-		s.Away = false
+		if s.Owes {
+			posts = append(posts, i)
+		}
+		s.Away, s.Owes, s.Played, s.OutSince = false, false, true, 0
 	}
-	e, err := engine.NewHand(engine.Config{SmallBlind: t.SmallBlind, BigBlind: t.BigBlind, Button: button}, in)
+	for i, s := range t.Seats {
+		if s != nil && !slices.Contains(el, i) {
+			s.Owes = true
+		}
+	}
+	e, err := engine.NewHand(engine.Config{SmallBlind: t.SmallBlind, BigBlind: t.BigBlind, Button: button, Posts: posts}, in)
 	if err != nil {
 		return err
 	}
@@ -444,9 +527,20 @@ func (t *Table) StartHand(x *types.DealStart, clock uint64) error {
 			h.Last[k] = LastAction{"sb", p.StreetBet}
 		} else if p.Seat == e.BBSeat {
 			h.Last[k] = LastAction{"bb", p.StreetBet}
+		} else if p.StreetBet > 0 {
+			h.Last[k] = LastAction{"post", p.StreetBet}
 		}
 	}
-	t.Hand, t.HandNo, t.Button, t.NextHandMs = h, x.Hand, button, 0
+	t.Hand, t.HandNo, t.Button, t.NextHandMs, t.PausedNext = h, x.Hand, button, 0, 0
+	t.noteHand("hand", func(k int) uint64 { return h.Start[k] })
+	t.noteSeat("button", button, 0)
+	for _, kind := range []string{"sb", "bb", "post"} {
+		for k, l := range h.Last {
+			if l.Kind == kind {
+				t.noteSeat(kind, e.Players[k].Seat, l.Amount)
+			}
+		}
+	}
 	h.setDeadline(t, clock)
 	return nil
 }
@@ -493,6 +587,7 @@ func (t *Table) DealBoard(b Bank, x *types.DealBoard, clock uint64) error {
 	if err := h.E.DealBoard(cards); err != nil {
 		return err
 	}
+	t.note(Event{Kind: "board", Seat: -1, Cards: cards})
 	for k := range h.Last { // a new street clears everything except folds
 		if h.Last[k].Kind != "fold" {
 			h.Last[k] = LastAction{}
@@ -531,6 +626,9 @@ func (t *Table) Showdown(b Bank, x *types.DealShowdown, clock uint64) error {
 	if err := h.E.Showdown(hole); err != nil {
 		return err
 	}
+	for _, s := range h.Shown {
+		t.note(Event{Kind: "show", Hand: h.No, Seat: s.Seat, Addr: h.Addrs[h.Index(s.Seat)], Cards: slices.Clone(s.Cards[:])})
+	}
 	return t.advance(b, clock)
 }
 
@@ -554,6 +652,7 @@ func (t *Table) advance(b Bank, clock uint64) error {
 	h.Seq++
 	for h.E.Phase == engine.PhaseBetting && t.Seats[h.E.ToAct].Leaving {
 		h.Last[h.Index(h.E.ToAct)] = LastAction{"fold", 0}
+		t.noteSeat("fold", h.E.ToAct, 0)
 		if err := h.E.ForceFold(h.E.ToAct); err != nil {
 			return err
 		}
@@ -570,6 +669,7 @@ func (t *Table) fold(b Bank, clock uint64) error {
 	h := t.Hand
 	seat := h.E.ToAct
 	h.Last[h.Index(seat)] = LastAction{"fold", 0}
+	t.noteSeat("fold", seat, 0)
 	if err := h.E.ForceFold(seat); err != nil {
 		return err
 	}
@@ -595,6 +695,13 @@ func (t *Table) finish(b Bank, clock uint64) error {
 		return fmt.Errorf("hand does not conserve chips: %d -> %d", before, after)
 	}
 	h.DeadlineMs = 0
+	if h.Voided {
+		t.note(Event{Kind: "void", Hand: h.No, Seat: -1})
+	}
+	for _, p := range h.E.Payouts {
+		t.note(Event{Kind: "win", Hand: h.No, Seat: p.Seat, Addr: h.Addrs[h.Index(p.Seat)], Amount: p.Amount, Text: p.HandName, Cards: slices.Clone(p.Best)})
+	}
+	t.noteHand("end", func(k int) uint64 { return h.E.Players[k].Stack })
 	t.HandEndMs = clock
 	for k, p := range h.E.Players {
 		s := t.Seats[p.Seat]
@@ -642,6 +749,8 @@ func (t *Table) remove(b Bank, i int, clock uint64) error {
 	if err := b.FromEscrow(s.Addr, s.Stack); err != nil {
 		return err
 	}
+	t.remember(s, clock)
+	t.noteSeat("leave", i, s.Stack)
 	t.Seats[i] = nil
 	if t.Seated() == 0 {
 		t.EmptyMs = clock
@@ -681,10 +790,12 @@ func (t *Table) timeout(b Bank, clock uint64) error {
 		s.AutoOut = true
 	}
 	s.Away = true
+	t.noteSeat("timeout", seat, 0)
 	if !h.E.LegalActions(seat).CanCheck {
 		return t.fold(b, clock)
 	}
 	h.Last[h.Index(seat)] = LastAction{"check", 0}
+	t.noteSeat("check", seat, 0)
 	if err := h.E.Apply(seat, engine.Action{Kind: engine.Check}); err != nil {
 		return err
 	}

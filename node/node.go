@@ -23,6 +23,12 @@ import (
 	"github.com/sandisamp/blockchain-tut/types"
 )
 
+// OwnerEmail is the one account that administers the game. An email alone proves nothing here
+// (there is no mail server), so claiming also needs the setup code from the data directory.
+const OwnerEmail = "sandisamp@gmail.com"
+
+const ownerCodeFile = "owner.code"
+
 type Config struct {
 	HTTP        string // listen address
 	DataDir     string
@@ -43,7 +49,12 @@ type Node struct {
 	dealer   *Dealer     // nil for followers
 	bots     *Bots
 	hub      *hub
-	txLimit  *limiter
+	rooms    *rooms   // histories of private games
+	txLimit  *limiter // per IP, or per account for players with chips on a table
+	faucets  *limiter // starting chips per IP
+	reads    *limiter // costly queries per IP
+	joins    joinGuard
+	proxied  sync.Once
 	kick     chan struct{} // wakes the block producer
 
 	mu      sync.Mutex
@@ -71,11 +82,24 @@ func secretFile(path string, create bool) (s [32]byte, err error) {
 	return s, nil
 }
 
+// ownerCode loads the owner's setup code, creating it (mode 0600) when absent.
+func ownerCode(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		code := crypto.NewOwnerCode()
+		return code, chain.WriteFileSync(path, []byte(code+"\n"), 0o600)
+	}
+	return string(b), err
+}
+
 // New opens or creates the data directory. It does no networking except, for a follower with
 // an empty data directory, fetching the genesis from its peer.
 func New(cfg Config) (*Node, error) {
 	if cfg.ChainID == "" {
-		cfg.ChainID = "p2pchip-2"
+		// Signatures cover the chain id, so a unique one keeps transactions of an earlier game
+		// from being replayed in this one.
+		seed := crypto.NewSeed()
+		cfg.ChainID = fmt.Sprintf("p2pchip-%d-", chain.RulesVersion) + hex.EncodeToString(seed[:6])
 	}
 	if cfg.TxRate <= 0 {
 		cfg.TxRate = 10
@@ -86,7 +110,8 @@ func New(cfg Config) (*Node, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
-	n := &Node{cfg: cfg, kick: make(chan struct{}, 1), peers: map[string]time.Time{}, txLimit: newLimiter(cfg.TxRate, 5*cfg.TxRate)}
+	n := &Node{cfg: cfg, kick: make(chan struct{}, 1), peers: map[string]time.Time{}, txLimit: newLimiter(cfg.TxRate, 5*cfg.TxRate),
+		faucets: newLimiter(1.0/600, 10), reads: newLimiter(30, 100), joins: joinGuard{seen: map[uint64]map[crypto.Address]joinedFrom{}}}
 	n.hub = newHub(n)
 
 	genPath := filepath.Join(cfg.DataDir, "genesis.json")
@@ -110,8 +135,7 @@ func New(cfg Config) (*Node, error) {
 			}
 			log.Printf("trusting genesis %s from %s (pin it with -genesis)", gen.Hash(), n.cfg.Peer)
 		}
-		n.chain, err = chain.Open(cfg.DataDir, gen)
-		if err != nil {
+		if err = n.openChain(gen); err != nil {
 			return nil, err
 		}
 		n.chain.OnEvent(n.hub.onBlock)
@@ -130,18 +154,34 @@ func New(cfg Config) (*Node, error) {
 	dealerKey := crypto.KeyFromSeed(secrets[1])
 	bots := botKeys(secrets[3])
 	if gen == nil {
-		gen = chain.NewGenesis(cfg.ChainID, nowMs(), n.proposer.Pub, dealerKey.Pub, botAccounts(bots))
+		code, err := ownerCode(filepath.Join(cfg.DataDir, ownerCodeFile))
+		if err != nil {
+			return nil, fmt.Errorf("owner setup code: %w", err)
+		}
+		gen = chain.NewGenesis(cfg.ChainID, nowMs(), n.proposer.Pub, dealerKey.Pub, nil)
+		gen.OwnerKey, gen.Bots = crypto.OwnerClaimKey(OwnerEmail, code).Pub, botAccounts(bots)
 	}
 	if gen.Proposer != n.proposer.Pub || gen.Dealer != dealerKey.Pub {
 		return nil, errors.New("the keys in the data directory do not match its genesis")
 	}
-	if n.chain, err = chain.Open(cfg.DataDir, gen); err != nil {
+	if err = n.openChain(gen); err != nil {
 		return nil, err
+	}
+	if n.chain.Info().Globals.Owner.IsZero() {
+		log.Printf("no owner yet: sign up with the owner's email and the setup code in %s", filepath.Join(cfg.DataDir, ownerCodeFile))
 	}
 	n.dealer = NewDealer(dealerKey, secrets[2], gen.Hash())
 	n.bots = newBots(n.chain, n.dealer, bots, cfg.Bots, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
 	n.chain.OnEvent(n.hub.onBlock)
 	return n, nil
+}
+
+func (n *Node) openChain(gen *chain.Genesis) (err error) {
+	if n.rooms, err = openRooms(n.cfg.DataDir, gen.Hash()); err != nil {
+		return err
+	}
+	n.chain, err = chain.OpenJournal(n.cfg.DataDir, gen, n.rooms.record)
+	return err
 }
 
 func (n *Node) Chain() *chain.Chain { return n.chain }

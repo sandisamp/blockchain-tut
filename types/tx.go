@@ -21,6 +21,7 @@ const (
 	TxAction      TxType = 7
 	TxSetSitOut   TxType = 8
 	TxTopUp       TxType = 9
+	TxClaimOwner  TxType = 10
 
 	TxDealStart    TxType = 32
 	TxDealBoard    TxType = 33
@@ -30,7 +31,7 @@ const (
 var typeNames = map[TxType]string{
 	TxTransfer: "Transfer", TxSetName: "SetName", TxFaucet: "Faucet", TxCreateTable: "CreateTable",
 	TxJoinTable: "JoinTable", TxLeaveTable: "LeaveTable", TxAction: "Action", TxSetSitOut: "SetSitOut",
-	TxTopUp: "TopUp", TxDealStart: "DealStart", TxDealBoard: "DealBoard", TxDealShowdown: "DealShowdown",
+	TxTopUp: "TopUp", TxClaimOwner: "ClaimOwner", TxDealStart: "DealStart", TxDealBoard: "DealBoard", TxDealShowdown: "DealShowdown",
 }
 
 func (t TxType) String() string { return typeNames[t] }
@@ -60,6 +61,10 @@ type Transfer struct {
 }
 type SetName struct{ Name string }
 type Faucet struct{}
+
+// ClaimOwner makes the sender the owner of the game, once per chain. Proof is a signature by
+// the genesis claim key over crypto.OwnerClaimHash.
+type ClaimOwner struct{ Proof crypto.Sig }
 
 // Room makes a table private. Key is an Ed25519 public key derived from the password and Salt
 // in the creator's browser, so the password itself never reaches a node or the chain.
@@ -123,6 +128,7 @@ func (*LeaveTable) Type() TxType   { return TxLeaveTable }
 func (*Action) Type() TxType       { return TxAction }
 func (*SetSitOut) Type() TxType    { return TxSetSitOut }
 func (*TopUp) Type() TxType        { return TxTopUp }
+func (*ClaimOwner) Type() TxType   { return TxClaimOwner }
 func (*DealStart) Type() TxType    { return TxDealStart }
 func (*DealBoard) Type() TxType    { return TxDealBoard }
 func (*DealShowdown) Type() TxType { return TxDealShowdown }
@@ -133,6 +139,8 @@ func (p *SetName) encode(w *codec.Writer)    { w.Str(p.Name) }
 func (p *SetName) decode(r *codec.Reader)    { p.Name = r.Str(64) }
 func (p *Faucet) encode(*codec.Writer)       {}
 func (p *Faucet) decode(*codec.Reader)       {}
+func (p *ClaimOwner) encode(w *codec.Writer) { w.Raw(p.Proof[:]) }
+func (p *ClaimOwner) decode(r *codec.Reader) { r.Fixed(p.Proof[:]) }
 func (p *LeaveTable) encode(w *codec.Writer) { w.U64(p.Table) }
 func (p *LeaveTable) decode(r *codec.Reader) { p.Table = r.U64() }
 func (p *SetSitOut) encode(w *codec.Writer)  { w.U64(p.Table); w.Bool(p.Out) }
@@ -294,6 +302,8 @@ func newPayload(t TxType) Payload {
 		return &SetSitOut{}
 	case TxTopUp:
 		return &TopUp{}
+	case TxClaimOwner:
+		return &ClaimOwner{}
 	case TxDealStart:
 		return &DealStart{}
 	case TxDealBoard:

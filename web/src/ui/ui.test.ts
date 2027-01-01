@@ -4,6 +4,8 @@ import { describeHand, evaluate } from './cards';
 import { chips, clean, parseChips, short } from './format';
 import { advanceLog } from './handLog';
 import { raisePresets } from './betting';
+import { roomSections, roomText, type RoomEvent } from './roomLog';
+import { HANDS, odds, percent, score } from './odds';
 
 const c = (s: string): number => '23456789TJQKA'.indexOf(s[0]!) + 13 * 'cdhs'.indexOf(s[1]!);
 const h = (s: string) => evaluate(s.split(' ').map(c));
@@ -73,4 +75,46 @@ it('raise presets stay legal and size by the pot after calling', () => {
   expect(p['½']).toBe(20_000_000n);
   expect(p['Min']).toBe(18_000_000n);
   expect(p['All in']).toBe(60_000_000n);
+});
+
+describe('odds', () => {
+  const cards = (s: string) => s.split(' ').filter(Boolean).map(c);
+  let x = 1; const rnd = () => { x = (x * 48271) % 2147483647; return x / 2147483647; }; // repeatable
+  it('ranks hands like the label does', () => {
+    for (let i = 0; i < 3000; i++) {
+      const d = Array.from({ length: 52 }, (_, k) => k).sort(() => rnd() - 0.5);
+      const a = d.slice(0, 7), b = d.slice(7, 14);
+      expect(Math.sign(score(a) - score(b))).toBe(Math.sign(evaluate(a).score - evaluate(b).score));
+    }
+  });
+  it('shows examples of what it names, best first', () => {
+    const s = HANDS.map((k) => { const v = evaluate(k.cards); expect(new Set(k.cards).size).toBe(5); expect(v.name.toLowerCase()).toContain(k.name.toLowerCase()); return v.score; });
+    expect(s).toEqual([...s].sort((a, b) => b - a));
+  });
+  it.each([ // published hold'em equities against random hands
+    ['As Ah', 1, 0.852], ['As Ah', 5, 0.493], ['7c 2d', 1, 0.317], ['Ks Qs', 2, 0.455],
+  ])('%s against %i', (hole, n, win) => expect(Math.abs(odds(cards(hole), [], n, 40_000, rnd).win - win)).toBeLessThan(0.02));
+  it('is certain when it should be', () => {
+    const royal = odds(cards('As Ks'), cards('Qs Js Ts 2c 2d'), 5, 500, rnd);
+    expect([royal.win, royal.makes[9]]).toEqual([1, 1]);
+    expect(odds(cards('2c 3d'), cards('As Ks Qs Js Ts'), 3, 500, rnd).tie).toBe(1);
+  });
+  it('counts a flush draw on the turn', () => expect(Math.abs(odds(cards('As 9s'), cards('Ks 4s 7d 2c'), 1, 40_000, rnd).makes[5]! - 9 / 46)).toBeLessThan(0.01));
+  it('rounds honestly', () => expect([0, 0.004, 0.5, 0.996, 1].map(percent)).toEqual(['0%', '<1%', '50%', '>99%', '100%']));
+});
+
+describe('private game history', () => {
+  const e = (kind: string, p: Partial<RoomEvent> = {}): RoomEvent => ({ kind, seat: 0, amount: '0', name: 'Ann', address: 'a', ...p });
+  const ps = (a: string, b: string) => [{ seat: 0, address: 'a', name: 'Ann', stack: a }, { seat: 1, address: 'b', name: 'Bob', stack: b }];
+  const records = [
+    { height: 1, timeMs: 0, events: [e('open'), e('join', { amount: '5000000' })] },
+    { height: 2, timeMs: 1000, events: [e('hand', { hand: 1, players: ps('5000000', '5000000') }), e('board', { hand: 1, cards: [0, 13, 26] })] },
+    { height: 3, timeMs: 2000, events: [e('board', { hand: 1, cards: [12] }), e('raise', { hand: 1, amount: '2000000', allIn: true }), e('win', { hand: 1, amount: '4000000' }), e('end', { hand: 1, players: ps('7000000', '3000000') }), e('leave', { amount: '7000000' })] },
+  ];
+  it('groups by hand across blocks', () => {
+    const s = roomSections(records);
+    expect(s.map((x) => x.hand)).toEqual([0, 1, 0]);
+    expect(s[1]!.lines.map((l) => l.text)).toEqual(['Dealt in: Ann 5, Bob 5', 'Flop', 'Turn', 'Ann raises to 2 and is all in', 'Ann wins 4', 'Result: Ann +2, Bob −2']);
+  });
+  it('writes a text file', () => expect(roomText('Back Room', records)).toContain('Hand 1\n  Dealt in: Ann 5, Bob 5\n  Flop: 2c 2d 2h\n  Turn: Ac'));
 });

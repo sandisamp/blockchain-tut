@@ -64,6 +64,13 @@ func NewHand(cfg Config, players []PlayerIn) (*Hand, error) {
 	h.SBSeat, h.BBSeat = h.Players[sb].Seat, h.Players[bb].Seat
 	h.Players[sb].put(cfg.SmallBlind)
 	h.Players[bb].put(cfg.BigBlind)
+	if n > 2 { // heads-up everybody pays a blind anyway
+		for i := range h.Players {
+			if p := &h.Players[i]; i != bb && slices.Contains(cfg.Posts, p.Seat) {
+				p.put(cfg.BigBlind - p.StreetBet)
+			}
+		}
+	}
 	h.advance(bb)
 	return h, nil
 }

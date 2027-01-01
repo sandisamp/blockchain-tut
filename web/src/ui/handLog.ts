@@ -43,6 +43,7 @@ export function advanceLog(log: LogHand[], prev: Table | null, next: Table): Log
       const p = h.players.find((x) => x.seat === seat);
       if (p) add({ text: `${seatName(next, seat)} posts the ${label} blind` });
     }
+    for (const p of h.players) if (p.lastAction?.kind === 'post') add({ text: `${seatName(next, p.seat)} posts a blind to come in` });
   }
   if (old) {
     const start = Math.max(0, old.players.findIndex((p) => p.seat === old.toAct));

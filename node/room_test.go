@@ -1,7 +1,9 @@
 package node
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +55,7 @@ func TestPrivateRoomJoin(t *testing.T) {
 
 func TestPrivateRoomWatching(t *testing.T) {
 	n, url, _ := startNode(t, Config{DataDir: t.TempDir(), TxRate: 100})
+	claimNode(t, n)
 	a, room := tkey(1), tkey(77)
 	for i, p := range []types.Payload{&types.Faucet{}, roomTable(room)} {
 		if code, body := postTx(t, url, types.NewTx(a, testChain, uint64(i), p).Raw); code != 200 {
@@ -85,6 +88,30 @@ func TestPrivateRoomWatching(t *testing.T) {
 	other.write(msg{"t": "sub", "table": 4})
 	if other.wait("table", 3*time.Second) == nil {
 		t.Fatal("seated player locked out")
+	}
+	// The history opens with the password, or to someone who took part; to nobody else.
+	history := func(c *wsConn, proof string) map[string]any {
+		c.write(msg{"t": "history", "table": 4, "room": proof})
+		return c.wait("history", 3*time.Second)
+	}
+	stranger := dial(t, url)
+	stranger.auth(tkey(9))
+	for _, proof := range []string{"", view(c, room), view(stranger, tkey(78))} {
+		if m := history(stranger, proof); m == nil || m["denied"] != true || m["lines"] != nil {
+			t.Fatal("history leaked", m)
+		}
+	}
+	if m := history(stranger, view(stranger, room)); m["total"] != 2.0 {
+		t.Fatal("password does not open the history", m)
+	}
+	if m := history(other, ""); m["total"] != 2.0 { // opened, sat down
+		t.Fatal("player cannot see the history", m)
+	}
+	for c, want := range map[*wsConn]int{other: 1, stranger: 0} {
+		c.write(msg{"t": "rooms"})
+		if m := c.wait("rooms", 3*time.Second); m == nil || len(m["rooms"].([]any)) != want {
+			t.Fatal("wrong list of private games", m)
+		}
 	}
 	if _, _, body := get(t, url+"/api/table/4"); !strings.Contains(body, `"hand":null`) || !strings.Contains(body, room.Pub.String()) {
 		t.Fatal(body)
@@ -169,5 +196,160 @@ func TestOldChainIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "blocks.log")); err == nil {
 		t.Fatal("touched the block log")
+	}
+}
+
+// Every chip that moves in a private game can be followed in its history, and the history file
+// comes back exactly after damage, because it is derived from the chain.
+func TestPrivateRoomHistory(t *testing.T) {
+	s := newSim(t, 31)
+	room := tkey(77)
+	s.must(tkey(1), &types.SetName{Name: "Host"})
+	s.must(tkey(1), roomTable(room))
+	s.step(150)
+	join := func(k byte) {
+		p := room.Sign(crypto.RoomJoinHash("sim", 4, tkey(k).Addr))
+		s.must(tkey(k), &types.JoinTable{Table: 4, Seat: types.AnySeat, BuyIn: max(100*coin, s.c.Table(4).ReturnMin(tkey(k).Addr, s.c.ClockAt(s.now))), Proof: &p})
+	}
+	for k := byte(1); k <= 3; k++ {
+		join(k)
+	}
+	s.step(150)
+	for n := 0; s.c.Table(4).HandNo < 25; n++ {
+		tb := s.c.Table(4)
+		if n > 20_000 {
+			t.Fatal("the game got stuck at hand", tb.HandNo)
+		}
+		if !betting(tb) {
+			for k := byte(1); k <= 3 && tb.Seated() < 2; k++ {
+				if tb.SeatOf(tkey(k).Addr) < 0 {
+					join(k)
+					break
+				}
+			}
+			s.step(150)
+			continue
+		}
+		switch l := tb.Hand.E.LegalActions(tb.Hand.E.ToAct); {
+		case s.rng.IntN(25) == 0:
+			for range 4 { // times out; the chain clock counts at most 5 s per block
+				s.step(4000)
+			}
+		case l.CanRaise && s.rng.IntN(4) == 0:
+			s.act(tb, engine.Raise, l.MaxRaiseTo)
+		case s.rng.IntN(6) == 0:
+			s.act(tb, engine.Fold, 0)
+		default:
+			s.passive(tb)
+		}
+	}
+	s.dealing = false
+	s.step(100)
+	read := func() (all []roomLine) {
+		for after := 0; ; {
+			from, total, raw, err := s.rooms.page(4, &after, 0)
+			if err != nil || from != after {
+				t.Fatal(from, err)
+			}
+			for _, b := range raw {
+				var l roomLine
+				if err := json.Unmarshal(b, &l); err != nil {
+					t.Fatal(err)
+				}
+				all = append(all, l)
+			}
+			if after += len(raw); after == total {
+				return
+			}
+		}
+	}
+	stacks, kinds := map[string]amount{}, map[string]int{}
+	inHand := map[string]amount{}
+	for _, l := range read() {
+		for _, e := range l.Events {
+			kinds[e.Kind]++
+			switch e.Kind {
+			case "join":
+				stacks[e.Address] = e.Amount
+			case "leave":
+				if stacks[e.Address] != e.Amount {
+					t.Fatalf("%s left with %d, history says %d", e.Address, e.Amount, stacks[e.Address])
+				}
+				delete(stacks, e.Address)
+			case "hand", "end":
+				var sum amount
+				for _, p := range e.Players {
+					if e.Kind == "hand" && stacks[p.Address] != p.Stack {
+						t.Fatalf("hand %d starts with other stacks", e.Hand)
+					}
+					stacks[p.Address] = p.Stack
+					sum += p.Stack
+				}
+				if e.Kind == "end" && sum != inHand["sum"] {
+					t.Fatalf("hand %d does not add up", e.Hand)
+				}
+				inHand["sum"] = sum
+			case "fold", "check", "call", "bet", "raise", "sb", "bb", "board", "show", "win":
+				if e.Hand == 0 || (e.Kind != "board" && e.Address == "") {
+					t.Fatalf("incomplete event %+v", e)
+				}
+			}
+		}
+	}
+	tb := s.c.Table(4)
+	if kinds["hand"] != int(tb.HandNo) || kinds["open"] != 1 || kinds["win"] == 0 || kinds["show"] == 0 || kinds["timeout"] == 0 || kinds["raise"]+kinds["bet"] == 0 {
+		t.Fatal(tb.HandNo, kinds)
+	}
+	for _, st := range tb.Seats {
+		if st != nil && !tb.Hand.Live() && stacks[st.Addr.String()] != amount(st.Stack) {
+			t.Fatal("final stacks differ")
+		}
+	}
+	if of := s.rooms.of(tkey(2).Addr); len(of) != 1 || of[0].Hands != tb.HandNo || of[0].Name != "Back Room" {
+		t.Fatalf("%+v", of)
+	}
+	if len(s.rooms.of(tkey(6).Addr)) != 0 {
+		t.Fatal("listed for an outsider")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(s.dir, "rooms")); len(ents) != 1 {
+		t.Fatal("public tables must not have a history file", ents)
+	}
+
+	path := s.rooms.path(4)
+	want, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(want), `"name":"Host"`) {
+		t.Fatal(err)
+	}
+	for what, damage := range map[string]func() error{
+		"nothing": func() error { return nil },
+		"deleted": func() error { return os.Remove(path) },
+		"cut":     func() error { return os.Truncate(path, int64(len(want)*2/3)) },
+		"zeros": func() error {
+			return os.WriteFile(path, append(want[:len(want)/2:len(want)/2], make([]byte, 500)...), 0o600)
+		},
+		"no start": func() error { return os.WriteFile(path, []byte("garbage\n"), 0o600) },
+	} {
+		s.c.Close()
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		s.open(4)
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s: history was not restored (%d of %d bytes, %v)", what, len(got), len(want), err)
+		}
+	}
+	// Paging backwards meets paging forwards.
+	n := len(read())
+	for before := 0; ; {
+		from, total, raw, err := s.rooms.page(4, nil, before)
+		if err != nil || total != n || len(raw) == 0 {
+			t.Fatal(from, total, err)
+		}
+		if n2 := len(raw); before == 0 && from+n2 != n || before > 0 && from+n2 != before {
+			t.Fatal("gap between pages")
+		}
+		if before = from; from == 0 {
+			break
+		}
 	}
 }

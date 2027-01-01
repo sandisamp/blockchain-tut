@@ -5,16 +5,19 @@ import { syncClock } from '../net/clock';
 import { NodeSocket, type HoleMsg, type ServerMsg } from '../net/socket';
 import { TxDropped, TxQueue } from '../net/txqueue';
 import { addressOf, cardCommitment, payloads, signRoomJoin, type ActionName, type CreateTableParams, type Payload } from '../wallet/codec';
+import { opensOwner, ownerClaimSeed, ownerEmailHash, signOwnerClaim } from '../wallet/owner';
 import * as vaults from '../wallet/vault';
 import { forgetRooms, makeRoom, openRoom, readInvite, roomSeed } from '../wallet/room';
 import { isCard } from './cards';
 import { big, chips, clampBig, clean } from './format';
 import { advanceLog } from './handLog';
+import type { RoomPage, RoomSummary } from './roomLog';
 import { actionKey, get, inLiveHand, mySeatAt, set, toast } from './store';
 
 let seed: Uint8Array | null = null;
 let queue: TxQueue | null = null;
 let chainId = '';
+let ownerClaim: Uint8Array | null = null; // claim key of an owner who is just signing up
 let socket: NodeSocket;
 let boardBusyUntil = 0;
 let revealTimer: ReturnType<typeof setTimeout> | undefined;
@@ -67,7 +70,11 @@ export const refreshTables = throttle(async () => {
   const mine = await Promise.all(tables.filter((t) => t.seated > 0).slice(0, 40).map((t) => api.table(t.id).catch(() => null)));
   set({ mySeats: mine.filter((t): t is Table => !!mySeatAt(t, me)).map((t) => t.id) });
 }, 2000);
-export const refreshStatus = throttle(async () => { const status = await api.status(); syncClock(status.clockMs); set({ status }); }, 2000);
+export const refreshStatus = throttle(async () => { const status = await api.status(); syncClock(status.clockMs);
+  const opened = get().status?.owner === '' && !!status.owner; // starting chips have just become available
+  set({ status });
+  if (opened && !get().settingUp) void joinChain();
+}, 2000);
 export const refreshBlocks = throttle(async () => {
   const fresh = await api.blocks(get().blocks.length ? 20 : 60);
   set((s) => {
@@ -163,11 +170,38 @@ function onMessage(m: ServerMsg): void {
       if (t) set({ dialog: { kind: 'room', table: t, then: 'watch', seat: -1 } });
       break;
     }
+    case 'rooms': case 'history': answers.shift()?.(m); break;
     case 'authed': set({ authed: true }); break;
     case 'error':
       if (get().tableId !== null && !get().table) exitTable();
       toast(explain(new ApiError(400, String(m.error))), 'bad'); break;
   }
+}
+
+// ---- private game histories ----
+// Questions go out one at a time, so the next answer always belongs to the oldest question.
+let answers: ((m: ServerMsg) => void)[] = [];
+let asking: Promise<unknown> = Promise.resolve();
+function ask(send: () => void): Promise<ServerMsg> {
+  const job = asking.then(() => new Promise<ServerMsg>((resolve, reject) => {
+    const t = setTimeout(() => { answers = []; reject(new NetworkError()); }, 8000);
+    answers = [(m) => { clearTimeout(t); resolve(m); }];
+    send();
+  }));
+  asking = job.catch(() => undefined);
+  return job;
+}
+export async function roomList(): Promise<RoomSummary[]> {
+  const m = await ask(() => socket.askRooms());
+  if (m.t !== 'rooms') throw new NetworkError();
+  return m.rooms;
+}
+/** Part of one private game's history, or null when this account may not read it. */
+export async function roomHistory(id: number, part: { after?: number; before?: number }): Promise<RoomPage | null> {
+  const room = get().tables?.find((t) => t.id === id)?.room ?? (get().table?.id === id ? get().table!.room : null);
+  const m = await ask(() => socket.askHistory(id, roomSeed(room), part));
+  if (m.t !== 'history' || m.table !== id) throw new NetworkError();
+  return m.denied ? null : { from: m.from, total: m.total, lines: m.lines };
 }
 
 export function startNetwork(): void {
@@ -209,26 +243,53 @@ async function joinChain(): Promise<void> {
     set({ account });
     refreshTables(true);
     const jobs: Promise<unknown>[] = [];
-    if (big(account.balance) + big(account.escrow) === 0n) {
+    const status = await api.status();
+    set({ status });
+    if (ownerClaim && !status.owner) {
+      set({ settingUp: 'Setting up the game with you as its owner' });
+      jobs.push(q.send(payloads.claimOwner(signOwnerClaim(ownerClaim, chainId, vault.address))).then(() => toast('You own this game now. The players\u2019 starting chips come from your wallet.', 'good')));
+    } else if (!status.owner) {
+      toast('The owner has not opened the game yet. Your starting chips arrive when they do.');
+    } else if (status.owner !== vault.address && big(account.balance) + big(account.escrow) === 0n) {
       set({ settingUp: 'Collecting your first 10,000 p2pCHIP' });
       jobs.push(q.send(payloads.faucet()));
     }
-    if (!account.name && vault.name) {
+    // Names need chips, which nobody has before there is an owner.
+    if (!account.name && vault.name && (status.owner || ownerClaim)) {
       jobs.push(q.send(payloads.setName(vault.name)).catch((e: unknown) => { toast(`${explain(e)} Pick a player name in your account.`, 'bad'); }));
     } else if (account.name) updateVault({ name: clean(account.name, 16) });
     await Promise.all(jobs);
-    if (jobs.length) set({ account: await api.account(vault.address) });
+    if (jobs.length) { set({ account: await api.account(vault.address) }); refreshStatus(true); }
+    ownerClaim = null;
   } catch (e) { toast(explain(e), 'bad'); } finally { set({ settingUp: null }); }
 }
 
 export const validName = (n: string): boolean => /^[a-zA-Z0-9_]{3,16}$/.test(n);
 
-export async function createAccount(name: string, password: string, stay: boolean): Promise<void> {
+export async function createAccount(name: string, password: string, stay: boolean, owner: { email: string; code: string } | null = null): Promise<void> {
   if (!validName(name)) throw new Error('Use 3 to 16 letters, digits or underscores.');
   const taken = await api.byName(name).catch(() => null);
   if (taken?.address) throw new Error('That name is already taken.');
+  const claim = owner && await checkOwner(owner.email, owner.code);
   const s = vaults.newSeed();
+  ownerClaim = claim;
   await adopt(s, name, password, stay, false);
+}
+/** True for the owner's email. The page itself only knows a hash of it. */
+export const isOwnerEmail = (email: string): boolean => !!email.trim() && ownerEmailHash(email) === get().status?.ownerEmailHash;
+async function checkOwner(email: string, code: string): Promise<Uint8Array> {
+  const status = await api.status();
+  if (status.owner) throw new Error('The owner account already exists. Use its recovery key instead.');
+  const claim = ownerClaimSeed(email, code);
+  if (!opensOwner(claim, status.ownerKey)) throw new Error('That email and setup code do not match.');
+  return claim;
+}
+/** Makes the open account the owner, for someone who signed up first. */
+export async function claimOwner(email: string, code: string): Promise<void> {
+  const claim = await checkOwner(email, code);
+  try { await send(payloads.claimOwner(signOwnerClaim(claim, chainId, myAddress()))); } catch (e) { throw new Error(explain(e)); }
+  refreshStatus(true);
+  toast('You own this game now.', 'good');
 }
 export const importAccount = (s: Uint8Array, password: string, stay: boolean): Promise<void> => adopt(s, '', password, stay, true);
 async function adopt(s: Uint8Array, name: string, password: string, stay: boolean, backedUp: boolean): Promise<void> {
@@ -244,7 +305,7 @@ export async function unlock(password: string, stay: boolean): Promise<void> {
   openSession(s, vault);
 }
 export function lock(): void {
-  vaults.forgetTab(); forgetRooms(); seed?.fill(0); seed = null; queue = null;
+  ownerClaim = null; vaults.forgetTab(); forgetRooms(); seed?.fill(0); seed = null; queue = null;
   exitTable();
   socket.identify(null, null);
   set({ session: 'locked', account: null, drawer: null, dialog: null, authed: false, mySeats: [], hole: null });

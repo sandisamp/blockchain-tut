@@ -20,6 +20,9 @@ const (
 	FaucetAmount     = 10_000 * Coin
 	FaucetMaxHolding = 100 * Coin
 	FaucetCooldownMs = 60_000
+
+	MinNewAccount   = 10 * Coin    // first transfer to an address: accounts are stored for ever
+	MinTableHolding = 1_000 * Coin // what the creator of an open table must hold and keep
 )
 
 // GenesisAccount is funded out of the treasury allocation.
@@ -31,7 +34,7 @@ type GenesisAccount struct {
 }
 
 // RulesVersion changes whenever blocks made by older code would execute differently.
-const RulesVersion = 2
+const RulesVersion = 5
 
 // Genesis fixes everything two nodes must agree on before block 1.
 type Genesis struct {
@@ -45,6 +48,8 @@ type Genesis struct {
 	ProposerBal uint64              `json:"proposerBalance"`
 	Accounts    []GenesisAccount    `json:"accounts"`
 	Tables      []types.CreateTable `json:"tables"`
+	OwnerKey    crypto.PubKey       `json:"ownerKey"` // see types.ClaimOwner
+	Bots        []GenesisAccount    `json:"bots"`     // named now, funded by the owner at the claim
 }
 
 // DefaultTables are always present.
@@ -91,6 +96,7 @@ func (g *Genesis) build() (*State, *types.Block, error) {
 	o := newOverlay(s)
 	gl := &o.g
 	gl.Proposer, gl.Dealer, gl.NextTable = g.Proposer, g.Dealer, 1
+	gl.OwnerKey, gl.bots = g.OwnerKey, g.Bots
 	var err error
 	if gl.Genesis, err = add(g.Faucet, g.Treasury); err == nil {
 		gl.Genesis, err = add(gl.Genesis, g.ProposerBal)
@@ -117,6 +123,21 @@ func (g *Genesis) build() (*State, *types.Block, error) {
 		acc := o.account(a.Address)
 		acc.Bot = a.Bot
 		o.accounts[a.Address] = acc
+	}
+	left, err := add(gl.Faucet, gl.Treasury)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, b := range g.Bots {
+		if left, err = sub(left, b.Amount); err != nil {
+			return nil, nil, fmt.Errorf("genesis: bots: %w", err)
+		}
+		if err := o.setName(b.Address, b.Name); err != nil {
+			return nil, nil, fmt.Errorf("genesis: %q: %w", b.Name, err)
+		}
+		acc := o.account(b.Address)
+		acc.Bot = true
+		o.accounts[b.Address] = acc
 	}
 	for i := range g.Tables {
 		t, err := poker.New(gl.NextTable, crypto.Address{}, &g.Tables[i], 0)

@@ -3,9 +3,10 @@ import type { Account, TableSummary } from '../types';
 import { api } from '../net/api';
 import { decodeAddress, encodeRecoveryKey } from '../wallet/codec';
 import { inviteLink, MIN_ROOM_PASSWORD, roomPassword, suggestPassword } from '../wallet/room';
+import { OwnerCode } from './Gate';
 import { Amount, Btn, CopyBtn, Field, Modal, Password, Toggle, useSubmit } from './common';
 import { big, chips, clampBig, clean, parseChips, shortAddress, who } from './format';
-import { createTable, defaultBuyIn, forgetAccount, join, leaveTable, markBackedUp, rename, revealSeed, topUp, transfer, unlockRoom, validName } from './game';
+import { claimOwner, createTable, defaultBuyIn, forgetAccount, join, leaveTable, markBackedUp, rename, revealSeed, topUp, transfer, unlockRoom, validName } from './game';
 import { handPlayer, inLiveHand, set, toast, useMySeat, useStore } from './store';
 
 const done = () => set({ dialog: null });
@@ -18,7 +19,8 @@ export function Dialogs() {
     case 'createTable': return <CreateTable />;
     case 'room': return <Room table={d.table} then={d.then} seat={d.seat} />;
     case 'invite': return <Invite />;
-    case 'transfer': return <Transfer />;
+    case 'transfer': return <Transfer first={d.to} />;
+    case 'claimOwner': return <ClaimOwner />;
     case 'recovery': return <Recovery />;
     case 'rename': return <Rename />;
     case 'leave': return <Leave />;
@@ -163,10 +165,24 @@ function Invite() {
   );
 }
 
-function Transfer() {
+function ClaimOwner() {
+  const [email, setEmail] = useState(''); const [code, setCode] = useState('');
+  const s = useSubmit(async () => { await claimOwner(email, code); done(); });
+  return (
+    <Modal title="Owner setup"><form onSubmit={(e) => { e.preventDefault(); s.run(); }}>
+      <p className="lede">This makes the account you have open the owner of the game. It can be done once.</p>
+      <Field label="Owner email">{(id) => <input id={id} type="email" value={email} onChange={(e) => { setEmail(e.target.value); s.clear(); }} autoComplete="email" spellCheck={false} autoFocus />}</Field>
+      <OwnerCode value={code} onChange={(v) => { setCode(v); s.clear(); }} />
+      {s.error && <p className="error" role="alert">{s.error}</p>}
+      <footer><span /><Btn tone="brass" type="submit" className="big" busy={s.busy} disabled={!email.trim() || !code.trim()}>Become owner</Btn></footer>
+    </form></Modal>
+  );
+}
+
+function Transfer({ first = '' }: { first?: string }) {
   const account = useStore((s) => s.account);
   const balance = big(account?.balance);
-  const [to, setTo] = useState(''); const [text, setText] = useState('');
+  const [to, setTo] = useState(first); const [text, setText] = useState('');
   const [target, setTarget] = useState<Account | null>(null);
   const amount = parseChips(text);
   const over = amount !== null && amount > balance;

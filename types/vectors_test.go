@@ -92,6 +92,9 @@ func buildVectors() vectors {
 	add("SetSitOut", 2, 24, m{"table": 1, "out": true}, &SetSitOut{1, true})
 	add("SetSitOut", 2, 25, m{"table": 1, "out": false}, &SetSitOut{1, false})
 	add("TopUp", 2, 26, m{"table": 1, "amount": "500000000"}, &TopUp{1, 500e6})
+	const ownerEmail, ownerCode = "Owner@Example.com ", "abcde-FGHIJ-KLMNO-PQR23"
+	claim := crypto.OwnerClaimKey(ownerEmail, ownerCode).Sign(crypto.OwnerClaimHash(v.ChainID, keys[2].Addr))
+	add("ClaimOwner", 2, 27, m{"email": ownerEmail, "emailHash": crypto.OwnerEmailHash(ownerEmail).String(), "code": ownerCode}, &ClaimOwner{claim})
 	ch := seedN(200)
 	ah := crypto.AuthHash(v.ChainID, ch)
 	s := keys[0].Seed()

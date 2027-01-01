@@ -1,6 +1,7 @@
 package node
 
 import (
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -42,7 +43,7 @@ func (l *limiter) allow(ip string) bool {
 	if b == nil {
 		if len(l.m) >= 10_000 {
 			for k, v := range l.m {
-				if now.Sub(v.last) > time.Minute {
+				if now.Sub(v.last).Seconds()*l.rate >= l.burst { // full again, so nothing is forgotten
 					delete(l.m, k)
 				}
 			}
@@ -61,6 +62,11 @@ func (n *Node) clientIP(r *http.Request) string {
 		if parts := strings.Split(r.Header.Get("X-Forwarded-For"), ","); parts[len(parts)-1] != "" {
 			return strings.TrimSpace(parts[len(parts)-1])
 		}
+	}
+	if !n.cfg.TrustProxy && r.Header.Get("X-Forwarded-For") != "" {
+		n.proxied.Do(func() {
+			log.Print("requests arrive through a proxy: start with -trust-proxy, or the one-player-per-address rule cannot work")
+		})
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

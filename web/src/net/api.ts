@@ -2,6 +2,7 @@ import type { Account, Table, TableSummary } from '../types';
 
 export interface ChainStatus {
   chainId: string; height: number; clockMs: number; timestampMs: number; supply: string; genesisSupply: string; minted: string;
+  /** "" until the owner has claimed the game */ owner: string; ownerKey: string; ownerEmailHash: string;
   faucetRemaining: string; proposer: string; dealer: string; peers: unknown; readOnly: boolean; stateRoot?: string; syncError?: string;
 }
 export interface BlockTx { hash: string; type: number; typeName: string; from: string; fromName: string; summary: string }
@@ -40,5 +41,6 @@ export const api = {
   submit: (raw: string) => request<{ hash: string }>('/api/tx', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ raw }) }),
   tx: (hash: string) => orNull(request<{ hash: string; height: number; index: number }>(`/api/tx/${hash}`)),
   blocks: async (limit: number, from?: number) => (await request<{ blocks: BlockInfo[] | null }>(`/api/blocks?limit=${limit}${from === undefined ? '' : `&from=${from}`}`)).blocks ?? [],
+  players: async () => (await request<{ accounts: Account[] | null }>('/api/players')).accounts ?? [],
   richlist: async () => (await request<{ accounts: Account[] | null }>('/api/richlist')).accounts ?? [],
 };

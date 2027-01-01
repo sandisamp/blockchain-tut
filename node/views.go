@@ -275,6 +275,8 @@ func (n *Node) summary(tx *types.Tx) string {
 		return "took the name " + p.Name
 	case *types.Faucet:
 		return "claimed " + coins(chain.FaucetAmount) + " p2pCHIP from the faucet"
+	case *types.ClaimOwner:
+		return "became the owner of the game"
 	case *types.CreateTable:
 		return fmt.Sprintf("opened %s (%s/%s)", p.Name, coins(p.SmallBlind), coins(p.BigBlind))
 	case *types.JoinTable:

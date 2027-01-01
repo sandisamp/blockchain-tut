@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { cryptoAvailable } from '../wallet/vault';
 import { decodeRecoveryKey } from '../wallet/codec';
-import { createAccount, importAccount, unlock, validName } from './game';
+import { createAccount, importAccount, isOwnerEmail, unlock, validName } from './game';
 import { Btn, Field, Password, Toggle, useSubmit } from './common';
 import { Mark, Wordmark } from './icons';
 import { set, useStore } from './store';
@@ -26,20 +26,34 @@ const Stay = ({ v, on }: { v: boolean; on(v: boolean): void }) => <Toggle label=
 
 function Create({ toImport }: { toImport(): void }) {
   const [name, setName] = useState(''); const [pw, setPw] = useState(''); const [stay, setStay] = useState(false);
-  const s = useSubmit(() => createAccount(name, pw, stay));
+  const [email, setEmail] = useState(''); const [code, setCode] = useState('');
+  const taken = useStore((x) => !!x.status?.owner);
+  useStore((x) => x.status?.ownerEmailHash); // the email can be typed before the node answers
+  const owner = isOwnerEmail(email);
+  const s = useSubmit(() => createAccount(name, pw, stay, owner ? { email, code } : null));
   return (
     <form className="gate-form" onSubmit={(e) => { e.preventDefault(); s.run(); }}>
       <Field label="Player name" hint="3 to 16 letters, digits or underscores" error={name && !/^\w*$/.test(name) ? 'Letters, digits and underscores only' : null}>
         {(id, d) => <input id={id} aria-describedby={d} value={name} onChange={(e) => setName(e.target.value)} maxLength={16} autoComplete="username" spellCheck={false} autoFocus />}
       </Field>
       <Password label="Password" value={pw} onChange={setPw} hint={`At least ${MIN} characters. Locks your key in this browser.`} isNew />
+      <Field label="Email (optional)" hint="Only the game owner needs this. It stays in your browser." error={owner && taken ? 'The owner account already exists. Use its recovery key instead.' : null}>
+        {(id, d) => <input id={id} aria-describedby={d} type="email" value={email} onChange={(e) => { setEmail(e.target.value); s.clear(); }} autoComplete="email" spellCheck={false} />}
+      </Field>
+      {owner && !taken && <OwnerCode value={code} onChange={(v) => { setCode(v); s.clear(); }} />}
       <Stay v={stay} on={setStay} />
       {s.error && <p className="error" role="alert">{s.error}</p>}
-      <Btn tone="brass" type="submit" className="big" busy={s.busy} disabled={!validName(name) || pw.length < MIN}>Create account</Btn>
+      <Btn tone="brass" type="submit" className="big" busy={s.busy} disabled={!validName(name) || pw.length < MIN || (owner && (taken || !code.trim()))}>Create account</Btn>
       <Btn tone="quiet" onClick={toImport}>I have a recovery key</Btn>
     </form>
   );
 }
+
+export const OwnerCode = ({ value, onChange }: { value: string; onChange(v: string): void }) => (
+  <Field label="Owner setup code" hint="In the file owner.code, in the node's data folder">
+    {(id, d) => <input id={id} aria-describedby={d} className="mono" value={value} onChange={(e) => onChange(e.target.value)} maxLength={40} autoComplete="off" spellCheck={false} />}
+  </Field>
+);
 
 function Import({ back }: { back(): void }) {
   const [key, setKey] = useState(''); const [pw, setPw] = useState(''); const [stay, setStay] = useState(false);

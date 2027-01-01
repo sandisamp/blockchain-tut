@@ -43,7 +43,7 @@ export class Writer {
   done(): Uint8Array { return concat(...this.parts); }
 }
 
-const tagged = (tag: string, ...parts: Uint8Array[]): Uint8Array => sha256(concat(utf8.encode(tag), ...parts));
+export const tagged = (tag: string, ...parts: Uint8Array[]): Uint8Array => sha256(concat(utf8.encode(tag), ...parts));
 
 // ---- identity ----
 export const publicKey = (seed: Uint8Array): Uint8Array => ed.getPublicKey(seed);
@@ -80,7 +80,7 @@ export function decodeRecoveryKey(text: string): Uint8Array {
 }
 
 // ---- transactions ----
-export const TxType = { Transfer: 1, SetName: 2, Faucet: 3, CreateTable: 4, JoinTable: 5, LeaveTable: 6, Action: 7, SetSitOut: 8, TopUp: 9 } as const;
+export const TxType = { Transfer: 1, SetName: 2, Faucet: 3, CreateTable: 4, JoinTable: 5, LeaveTable: 6, Action: 7, SetSitOut: 8, TopUp: 9, ClaimOwner: 10 } as const;
 export type TxTypeId = (typeof TxType)[keyof typeof TxType];
 export const ActionKind = { fold: 0, check: 1, call: 2, raise: 3 } as const;
 export type ActionName = keyof typeof ActionKind;
@@ -91,6 +91,7 @@ export interface Payload { type: TxTypeId; data: Uint8Array }
 export const payloads = {
   transfer: (to: string, amount: bigint): Payload => ({ type: TxType.Transfer, data: new Writer().raw(decodeAddress(to)).u64(amount).done() }),
   setName: (name: string): Payload => ({ type: TxType.SetName, data: new Writer().str(name).done() }),
+  claimOwner: (proof: Uint8Array): Payload => ({ type: TxType.ClaimOwner, data: proof }),
   faucet: (): Payload => ({ type: TxType.Faucet, data: new Uint8Array() }),
   createTable: (p: CreateTableParams): Payload => {
     const w = new Writer().str(p.name).u64(p.smallBlind).u64(p.bigBlind).u8(p.maxSeats).u64(p.minBuyIn).u64(p.maxBuyIn).u32(p.turnMs).u8(p.room ? 1 : 0);
